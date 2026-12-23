@@ -23,21 +23,14 @@ from ..models import (
 from ..notifications import queue_notification
 from ..scope import DataScope, resolve_data_scope
 from ..security import get_current_user, is_manager_or_admin, is_supervisor_plus, require_supervisor_plus
-from ..services.effect_evidence import has_verified_effect, reset_verified_effect, task_metrics
-from ..services.response_cache import CLOSED_WORK_ITEM_STATUSES, bump_data_version
-from ..services.task_closure import lock_work_item, pending_extension_clause, release_closed_task
+from ..services.effect_evidence import has_verified_effect, task_metrics
+from ..services.response_cache import CLOSED_WORK_ITEM_STATUSES
+from ..services.routine_todos import refresh_routine_todos
+from ..services.task_actions import action_flags, batch_action, can_verify, single_action, today_progress
+from ..services.task_closure import lock_work_item, pending_extension_clause
 from ..time_utils import bj_deadline_end_of_day, bj_today
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
-
-ALLOWED_TRANSITIONS: dict[str, set[str]] = {
-    "pending": {"in_progress", "submitted"},
-    "in_progress": {"submitted"},
-    "returned": {"in_progress", "submitted"},
-    "submitted": {"verified", "returned"},
-    "verified": set(),
-    "failed_archived": set(),
-}
 
 SOURCE_CATEGORY_LABELS = {
     "risk_alert": ">2pp 费率风险",
@@ -199,6 +192,9 @@ def _build_data_link(w: WorkItem, assignee_name: str, metrics: dict) -> dict:
             search = w.sku or ""
             label = PAGE_DEFAULT_LABELS["pallet.panel_trend"]
 
+    if w.item_type == "daily_routine":
+        search = metrics.get("search") or assignee_name
+        scene = metrics.get("scene", "")
     explicit_hl = str(metrics.get("highlight_key") or "").strip()
     highlight = explicit_hl or ref_key
 
@@ -222,14 +218,13 @@ def _build_data_link(w: WorkItem, assignee_name: str, metrics: dict) -> dict:
     return link
 
 
-def _compute_allowed_actions(w: WorkItem, user: User | None, has_pending_ext: bool = False) -> list[str]:
+def _compute_allowed_actions(w: WorkItem, user: User | None, has_pending_ext: bool = False, creator: int | None = None) -> list[str]:
     if user is None:
         return []
     actions: list[str] = []
     is_assignee = w.assignee_id == user.id
-    is_self_created_personal = w.item_type == "adhoc_task" and w.assignee_id == user.id and w.supervisor_id == user.id
-    can_review = (is_supervisor_plus(user) and (not is_assignee or is_manager_or_admin(user))) or is_self_created_personal
-
+    if w.item_type == "daily_routine" and w.status != "submitted":
+        return []
     if w.status == "pending" and is_assignee:
         actions.extend(["start", "submit"])
         if not has_pending_ext:
@@ -239,9 +234,9 @@ def _compute_allowed_actions(w: WorkItem, user: User | None, has_pending_ext: bo
         if not has_pending_ext:
             actions.append("extend")
     elif w.status == "submitted":
-        if can_review:
+        if can_verify(w, user, creator):
             actions.append("verify")
-        if is_supervisor_plus(user) and (not is_assignee or is_manager_or_admin(user)):
+        if is_supervisor_plus(user) and not is_assignee:
             actions.append("return")
     return actions
 
@@ -261,7 +256,7 @@ def _load_events_map(db: Session, item_ids: list[int]) -> dict[int, list[dict]]:
         out.setdefault(r.work_item_id, []).append(
             {
                 "id": r.id,
-                "actor_name": r.actor_name,
+                "actor_name": r.actor_name, "_actor": r.actor_id,
                 "action": r.action,
                 "note": r.note,
                 "created_at": iso_utc(r.created_at),
@@ -286,8 +281,13 @@ def _serialize_item(
     assignee_name = assignee.display_name if assignee else w.original_assignee_name
     has_pending_ext = bool(pending_ext_ids and w.id in pending_ext_ids and w.status not in CLOSED_WORK_ITEM_STATUSES)
     evts = (events_map or {}).get(w.id, [])
+    creator = next((e["_actor"] for e in evts if e["action"] == "created"), None)
+    flags = action_flags(w, current_user, metrics, creator)
+    metrics.pop("_quick_done", None)
     latest_submit_note = ""
     for ev in reversed(evts):
+        if ev["action"] == "undone":
+            break
         if ev["action"] == "submitted" and ev["note"]:
             latest_submit_note = ev["note"]
             break
@@ -319,8 +319,9 @@ def _serialize_item(
         "resolved_at": iso_utc(w.resolved_at),
         "is_overdue": is_overdue,
         "has_pending_extension": has_pending_ext,
-        "allowed_actions": _compute_allowed_actions(w, current_user, has_pending_ext),
-        "events": evts,
+        "allowed_actions": _compute_allowed_actions(w, current_user, has_pending_ext, creator),
+        **flags,
+        "events": [{k: v for k, v in e.items() if k != "_actor"} for e in evts],
         "metrics": metrics,
         "data_link": _build_data_link(w, assignee_name, metrics),
         "created_at": iso_utc(w.created_at),
@@ -396,6 +397,7 @@ def get_floating_todo_summary(
     db: Session = Depends(get_db),
 ):
     """全局悬浮球与右侧待办速览浮窗：纯净角色分桶（运营仅看「我的待办」；主管/经理看「我要办 / 我要验 / 待批延期」）。"""
+    refresh_routine_todos(db)
     now = utcnow()
     scope = resolve_data_scope(db, user)
     user_map = {u.id: u for u in db.scalars(select(User))}
@@ -439,6 +441,7 @@ def get_floating_todo_summary(
 
     return {
         "open_task_count": len(all_rect),
+        "today_progress": today_progress(db, user, len(my_todo_tasks)),
         "my_todo_count": len(my_todo_tasks),
         "to_verify_count": len(to_verify_tasks),
         "pending_extension_count": len(my_pending_extensions),
@@ -532,7 +535,7 @@ def get_flow_review_stats(
     now = utcnow()
     user_map = {u.id: u for u in db.scalars(select(User))}
 
-    rows = list(db.scalars(select(WorkItem).order_by(WorkItem.id.desc())))
+    rows = list(db.scalars(select(WorkItem).where(WorkItem.item_type != "daily_routine").order_by(WorkItem.id.desc())))
     scoped = _scoped_items(rows, scope)
 
     total = len(scoped)
@@ -562,6 +565,8 @@ def get_flow_review_stats(
     wi_map = {w.id: w for w in rows}
     extensions = []
     for ex in ext_rows:
+        if ex.work_item_id not in wi_map:
+            continue
         if scope.user_ids is not None:
             if ex.applicant_id not in scope.user_ids and ex.approver_id not in scope.user_ids and not is_manager_or_admin(user):
                 continue
@@ -803,91 +808,32 @@ def update_task_status(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    wi = lock_work_item(db, item_id)
-    if not wi:
-        raise HTTPException(status_code=404, detail="待办事项不存在")
+    return single_action(db, user, item_id, payload.status, payload.note)
 
-    scope = resolve_data_scope(db, user)
-    if scope.user_ids is not None and wi.assignee_id not in scope.user_ids and wi.supervisor_id not in scope.user_ids:
-        raise HTTPException(status_code=403, detail="无权操作权限范围外的待办")
 
-    allowed_next = ALLOWED_TRANSITIONS.get(wi.status, set())
-    if payload.status not in allowed_next:
-        raise HTTPException(status_code=400, detail=f"当前状态「{wi.status}」不允许直接流转为「{payload.status}」")
+class QuickDoneRequest(BaseModel):
+    note: str | None = Field(None, max_length=2000)
 
-    is_assignee = wi.assignee_id == user.id
-    is_self_personal = wi.item_type == "adhoc_task" and wi.assignee_id == user.id and wi.supervisor_id == user.id
 
-    if payload.status in {"in_progress", "submitted"} and not is_assignee:
-        raise HTTPException(status_code=403, detail="仅责任人本人可开始处理或提交验收")
-    if payload.status == "verified":
-        if not is_supervisor_plus(user) and not is_self_personal:
-            raise HTTPException(status_code=403, detail="验收闭环需由主管或管理层确认")
-        if is_assignee and not is_self_personal and not is_manager_or_admin(user):
-            raise HTTPException(status_code=403, detail="不能自己验收上级派发的待办，请等待审批人验收")
-    if payload.status == "returned" and not is_supervisor_plus(user):
-        raise HTTPException(status_code=403, detail="仅主管或管理层可退回待办")
+class BatchActionRequest(QuickDoneRequest):
+    item_ids: list[int] = Field(min_length=1, max_length=100)
+    action: str = Field(pattern="^(quick_done|verify)$")
 
-    clean_note = payload.note.strip()
-    if payload.status in {"submitted", "returned"} and len(clean_note) < 3:
-        raise HTTPException(status_code=400, detail="请填写至少 3 个字的处理说明或退回原因")
 
-    wi.status = payload.status
-    if clean_note:
-        wi.note = clean_note
-    if payload.status == "verified":
-        wi.resolved_at = utcnow()
-        reset_verified_effect(wi)
-    if payload.status in CLOSED_WORK_ITEM_STATUSES:
-        release_closed_task(db, wi.id)
+@router.post("/items/{item_id}/quick-done")
+def quick_done(item_id: int, payload: QuickDoneRequest | None = None,
+               user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return single_action(db, user, item_id, "quick_done", (payload.note if payload else None) or "")
 
-    action_name = {
-        "in_progress": "started",
-        "submitted": "submitted",
-        "verified": "verified",
-        "returned": "returned",
-    }.get(payload.status, payload.status)
 
-    db.add(
-        WorkItemEvent(
-            work_item_id=wi.id,
-            actor_id=user.id,
-            actor_name=user.display_name,
-            action=action_name,
-            note=clean_note or ("已开始处理" if payload.status == "in_progress" else "已验收闭环"),
-        )
-    )
+@router.post("/items/{item_id}/undo")
+def undo(item_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return single_action(db, user, item_id, "undo")
 
-    if payload.status == "submitted" and wi.supervisor_id and wi.supervisor_id != user.id:
-        sup = db.get(User, wi.supervisor_id)
-        if sup:
-            queue_notification(
-                db,
-                channel="hermes_bot_dm",
-                recipient_name=sup.display_name,
-                recipient_user=sup,
-                title=f"待验收：{user.display_name} 提交了整改结果",
-                content=f"事项：{wi.title}\n处理说明：{clean_note}",
-                deep_link=f"#/tasks/{wi.id}",
-            )
-    elif payload.status in {"returned", "verified"} and wi.assignee_id and wi.assignee_id != user.id:
-        op = db.get(User, wi.assignee_id)
-        if op:
-            queue_notification(
-                db,
-                channel="hermes_bot_dm",
-                recipient_name=op.display_name,
-                recipient_user=op,
-                title=f"待办已{'退回重办' if payload.status == 'returned' else '验收闭环'}：{wi.title[:36]}",
-                content=f"审核人：{user.display_name}\n说明：{clean_note or '已通过验收'}",
-                deep_link=f"#/tasks/{wi.id}",
-            )
 
-    write_audit(db, user, "task_status_update", "work_item", wi.id, {"status": payload.status, "note": clean_note[:120]})
-    db.commit()
-    if payload.status in CLOSED_WORK_ITEM_STATUSES:
-        bump_data_version()
-    return {"ok": True, "id": wi.id, "status": wi.status}
+@router.post("/items/batch-action")
+def batch_update(payload: BatchActionRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return batch_action(db, user, payload.item_ids, payload.action, payload.note or "")
 
 
 class CreateExtensionRequest(BaseModel):
@@ -909,6 +855,8 @@ def create_extension(
     scope = resolve_data_scope(db, user)
     if scope.user_ids is not None and wi.assignee_id not in scope.user_ids and wi.supervisor_id not in scope.user_ids:
         raise HTTPException(status_code=403, detail="无权对权限范围外的待办申请延期")
+    if wi.item_type == "daily_routine":
+        raise HTTPException(status_code=400, detail="每日自动待办无需申请延期")
     if wi.status in {"verified", "failed_archived", "submitted"}:
         raise HTTPException(status_code=400, detail="已提交验收或已闭环的待办无需申请延期")
     if wi.assignee_id != user.id and not is_supervisor_plus(user):

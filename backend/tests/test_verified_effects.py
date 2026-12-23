@@ -58,7 +58,7 @@ def test_observation_then_verified_effect(flow, monkeypatch):
 
     transition("submitted", "op")
     # UTC 16:05 已是北京次日，验收日为 12 日。
-    monkeypatch.setattr(tasks, "utcnow", lambda: datetime(2026, 12, 11, 16, 5))
+    monkeypatch.setattr("app.services.task_actions.utcnow", lambda: datetime(2026, 12, 11, 16, 5))
     transition("verified", "sup")
     assert wi.effect_status == "pending_check" and "已无锁价失败" not in wi.current_metric_value
     assert "已无锁价失败" in history()[0].note

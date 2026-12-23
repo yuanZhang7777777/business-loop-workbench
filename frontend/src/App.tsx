@@ -8,6 +8,7 @@ import { invalidateTasksQueries, useFloatingTodoSummary } from './api/hooks/useT
 import { PAGE_COMPONENTS } from './app/pageRegistry'
 import { isPageKey, mapLegacyTabToPage } from './app/routes'
 import { AppLayout } from './components/AppLayout'
+import { TodoCelebration } from './components/shared/TodoCelebration'
 import { FloatingTodoDrawer } from './components/FloatingTodoDrawer'
 import { RoleGuideModal } from './components/RoleGuideModal'
 import { ErrorState, PageSkeleton } from './components/shared'
@@ -45,8 +46,8 @@ class PageBoundary extends React.Component<React.PropsWithChildren, { failed: bo
 }
 
 export default function App() {
-  const { user, loading, devQuickLogin, refreshMe, logout } = useAuth()
-  const canEnter = Boolean(user && !user.must_change_password)
+  const { user, loading, devQuickLogin, refreshMe } = useAuth()
+  const canEnter = Boolean(user)
   const compact = useSyncExternalStore(subscribeScreen, () => narrowScreen.matches)
   const queryClient = useQueryClient()
   const {
@@ -64,16 +65,27 @@ export default function App() {
   const [freshness, setFreshness] = useState<DataFreshnessInfo | null>(null)
   const [guideOpen, setGuideOpen] = useState(false)
 
-  const [pwdForm] = Form.useForm()
-  const [savingPwd, setSavingPwd] = useState(false)
+  const [passwordOpen, setPasswordOpen] = useState(false)
   const autoOpenedForUserRef = useRef<number | null>(null)
 
+  const [pwdForm] = Form.useForm()
+  const [savingPwd, setSavingPwd] = useState(false)
   const {
     data: todoSummary = null,
     isFetching: todoLoading,
     error: todoError,
     refetch: refetchTodoSummary,
   } = useFloatingTodoSummary(canEnter)
+
+  const remaining = todoSummary?.my_todo_count
+  const previousCount = useRef(remaining)
+  const [celebrate, setCelebrate] = useState(false)
+  useEffect(() => {
+    if (remaining === undefined) return
+    if (remaining > 0) setCelebrate(false)
+    else if (previousCount.current && todoSummary?.today_progress?.completed_today) setCelebrate(true)
+    previousCount.current = remaining
+  }, [remaining, todoSummary?.today_progress?.completed_today])
 
   // 运营有未办待办时首次登录自动展开右侧浮窗
   useEffect(() => {
@@ -91,10 +103,10 @@ export default function App() {
 
   // 账号切换由 GlobalFilterProvider 按身份重新挂载，刷新指引状态不应打断待办定位。
   useEffect(() => {
-    if (user && !devQuickLogin && !user.must_change_password && !user.has_seen_guide) {
+    if (user && !devQuickLogin && !user.has_seen_guide) {
       setGuideOpen(true)
     }
-  }, [user?.id, user?.must_change_password, user?.has_seen_guide, devQuickLogin])
+  }, [user?.id, user?.has_seen_guide, devQuickLogin])
 
   const clearActiveTask = useCallback(() => {
     setActiveTaskId(null)
@@ -189,7 +201,7 @@ export default function App() {
     }
   }
 
-  const handleForceChangePassword = async (vals: { old_password: string; new_password: string; confirm_password: string }) => {
+  const changePassword = async (vals: { old_password: string; new_password: string; confirm_password: string }) => {
     if (vals.new_password !== vals.confirm_password) {
       pwdForm.setFields([{ name: 'confirm_password', errors: ['两次输入的新密码不一致'] }])
       return
@@ -200,7 +212,8 @@ export default function App() {
         method: 'POST',
         body: { old_password: vals.old_password, new_password: vals.new_password },
       })
-      message.success('个人密码设置成功，欢迎进入工作台')
+      message.success('个人密码已修改')
+      setPasswordOpen(false)
       pwdForm.resetFields()
       await refreshMe()
     } catch (e: any) {
@@ -222,51 +235,12 @@ export default function App() {
     return <LoginPage />
   }
 
-  if (user.must_change_password) {
-    return (
-      <Modal
-        title={`首次登录 · ${user.display_name}，请设置个人密码`}
-        open
-        closable={false}
-        keyboard={false}
-        maskClosable={false}
-        cancelText="退出登录"
-        cancelButtonProps={{ disabled: savingPwd }}
-        onCancel={() => {
-          pwdForm.resetFields()
-          void logout()
-        }}
-        okText="保存新密码并进入"
-        confirmLoading={savingPwd}
-        onOk={() => pwdForm.submit()}
-      >
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 14 }}
-          message="当前账号使用的是初始或临时密码。设置个人密码后即可进入工作台。"
-          description={!devQuickLogin && insecureConnection ? '当前连接未加密，请勿使用其他系统的密码。' : undefined}
-        />
-        <Form form={pwdForm} layout="vertical" onFinish={handleForceChangePassword} preserve={false}>
-          <Form.Item name="old_password" label="当前初始 / 临时密码" rules={[{ required: true, message: '请输入当前密码' }]}>
-            <Input.Password autoComplete="current-password" />
-          </Form.Item>
-          <Form.Item name="new_password" label="设置新密码" rules={[{ required: true, min: 8, message: '至少 8 位且包含字母与数字' }]}>
-            <Input.Password autoComplete="new-password" placeholder="至少 8 位，同时包含字母与数字" />
-          </Form.Item>
-          <Form.Item name="confirm_password" label="再次确认新密码" rules={[{ required: true, message: '请再次输入新密码' }]}>
-            <Input.Password autoComplete="new-password" />
-          </Form.Item>
-        </Form>
-      </Modal>
-    )
-  }
-
   const ActivePageComponent = PAGE_COMPONENTS[activePage] || PAGE_COMPONENTS['perf.overview']
 
   return (
     <>
       <AppLayout
+        onChangePassword={() => setPasswordOpen(true)}
         compact={compact}
         activePage={activePage}
         onSelectPage={navigate}
@@ -290,6 +264,7 @@ export default function App() {
         </PageBoundary>
       </AppLayout>
 
+      {celebrate && <TodoCelebration />}
       <FloatingTodoDrawer
         key={user.id}
         compact={compact}
@@ -306,6 +281,33 @@ export default function App() {
         onRefresh={() => notifyTodoChanged()}
       />
 
+      <Modal
+        title="修改密码"
+        open={passwordOpen}
+        closable={!savingPwd}
+        keyboard={!savingPwd}
+        maskClosable={false}
+        cancelButtonProps={{ disabled: savingPwd }}
+        onCancel={() => { pwdForm.resetFields(); setPasswordOpen(false) }}
+        okText="保存新密码"
+        confirmLoading={savingPwd}
+        onOk={() => pwdForm.submit()}
+      >
+        {!devQuickLogin && insecureConnection && (
+          <Alert type="warning" showIcon message="当前连接未加密，请勿使用其他系统的密码。" />
+        )}
+        <Form form={pwdForm} layout="vertical" onFinish={changePassword} preserve={false}>
+          <Form.Item name="old_password" label="当前密码" rules={[{ required: true, message: '请输入当前密码' }]}>
+            <Input.Password autoComplete="current-password" />
+          </Form.Item>
+          <Form.Item name="new_password" label="设置新密码" rules={[{ required: true, min: 8, message: '至少 8 位且包含字母与数字' }]}>
+            <Input.Password autoComplete="new-password" placeholder="至少 8 位，同时包含字母与数字" />
+          </Form.Item>
+          <Form.Item name="confirm_password" label="再次确认新密码" rules={[{ required: true, message: '请再次输入新密码' }]}>
+            <Input.Password autoComplete="new-password" />
+          </Form.Item>
+        </Form>
+      </Modal>
       <RoleGuideModal open={guideOpen} role={user.role} onClose={handleCloseGuide} />
     </>
   )

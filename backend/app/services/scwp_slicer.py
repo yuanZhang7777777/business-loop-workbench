@@ -13,7 +13,7 @@ import json
 import math
 import struct
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 SCWP_MAGIC = b"SCWP"
@@ -328,6 +328,7 @@ class ScopedScwpBundle:
     trend_hash: str; trend_raw: bytes; trend_gz: bytes
     finance_hash: str; finance_raw: bytes; finance_gz: bytes
     row_count: int
+    json_parts: dict[str, tuple[bytes, bytes]] = field(default_factory=dict)
 
 
 def slice_scwp_dataset(

@@ -278,16 +278,16 @@ def test_create_org_user_lifecycle_and_validations(tmp_path: Path):
         assert u["supervisor_name"] == "合成主管甲"
         assert u["dingtalk_userid"] == "syn_dd_new_op3"
         assert u["aliases"] == ["NEW_OP3_ERP"]
-        assert u["must_change_password"] is True
+        assert u["must_change_password"] is False
         assert u["employment_status"] == "active"
 
-        # 临时密码可直接登录且标记 must_change_password=True
+        # 临时密码可直接登录且标记 must_change_password=False
         r_login = client.post(
             "/api/auth/login",
             json={"login_name": "合成新运营丙", "password": temp_pwd},
         )
         assert r_login.status_code == 200, r_login.text
-        assert r_login.json()["user"]["must_change_password"] is True
+        assert r_login.json()["user"]["must_change_password"] is False
 
         # ERP 别名立即生效
         r_match = client.post(
@@ -690,13 +690,13 @@ def test_batch_reset_passwords_guards_and_session_revocation(tmp_path: Path):
         op1_new_pwd = item_op1["temp_password"]
         assert op1_new_pwd == "hcyyj123456"
 
-        # op1 失败锁定已解除且可用新临时密码登录，must_change_password=True
+        # op1 失败锁定已解除且可用新临时密码登录，must_change_password=False
         r_op1_login = client.post(
             "/api/auth/login",
             json={"login_name": "syn_op1", "password": op1_new_pwd},
         )
         assert r_op1_login.status_code == 200, r_op1_login.text
-        assert r_op1_login.json()["user"]["must_change_password"] is True
+        assert r_op1_login.json()["user"]["must_change_password"] is False
 
         # 2) scope="selected"（显式选 random 模式）：包含管理员本人 + 在职已登录 op2 + 离职员工
         assert client.get("/api/auth/me", headers=op2_h).status_code == 200
@@ -734,7 +734,7 @@ def test_batch_reset_passwords_guards_and_session_revocation(tmp_path: Path):
             json={"login_name": "syn_op2", "password": op2_new_pwd},
         )
         assert r_op2_login.status_code == 200
-        assert r_op2_login.json()["user"]["must_change_password"] is True
+        assert r_op2_login.json()["user"]["must_change_password"] is False
 
         # 审计日志仅记元数据，绝不含明文密码
         with sf() as db:

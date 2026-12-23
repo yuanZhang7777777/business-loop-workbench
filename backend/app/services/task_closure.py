@@ -21,12 +21,16 @@ def pending_extension_clause():
     return and_(ExtensionRequest.status == "pending", ExtensionRequest.work_item_id.in_(_open_task_ids()))
 
 
-def lock_work_item(db: Session, item_id: int | ScalarSelect[int]) -> WorkItem | None:
+def begin_sqlite_write(db: Session) -> None:
     # SQLite 不支持 FOR UPDATE，在读取状态之前取得写锁。已有写事务无需重复 BEGIN。
     if db.get_bind().dialect.name == "sqlite":
         conn = db.connection()
         if not conn.connection.driver_connection.in_transaction:
             conn.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def lock_work_item(db: Session, item_id: int | ScalarSelect[int]) -> WorkItem | None:
+    begin_sqlite_write(db)
     return db.scalar(
         select(WorkItem).where(WorkItem.id == item_id).with_for_update().execution_options(populate_existing=True)
     )
@@ -47,3 +51,33 @@ def release_closed_task(db: Session, item_id: int) -> None:
     db.execute(
         update(LossOrderDetail).where(LossOrderDetail.dispatched_item_id == item_id).values(dispatched_item_id=None)
     )
+
+
+def capture_task_links(db: Session, item_id: int) -> dict:
+    """在持有任务锁时冻结本次闭环将释放的关联，避免撤销时误恢复历史记录。"""
+    return {
+        "sku_ids": list(db.scalars(select(SkuPalletRecord.id).where(
+            SkuPalletRecord.dispatched_item_id == item_id).with_for_update())),
+        "loss_ids": list(db.scalars(select(LossOrderDetail.id).where(
+            LossOrderDetail.dispatched_item_id == item_id).with_for_update())),
+        "extension_ids": list(db.scalars(select(ExtensionRequest.id).where(
+            ExtensionRequest.work_item_id == item_id, ExtensionRequest.status == "pending").with_for_update())),
+    }
+
+
+def restore_task_links(db: Session, item_id: int, marker: dict) -> None:
+    for key, model in (("sku_ids", SkuPalletRecord), ("loss_ids", LossOrderDetail)):
+        ids = marker.get(key, [])
+        for start in range(0, len(ids), 900):
+            stmt = update(model).where(
+                model.id.in_(ids[start:start + 900]), model.dispatched_item_id.is_(None)
+            ).values(dispatched_item_id=item_id)
+            if model is SkuPalletRecord:
+                stmt = stmt.values(updated_at=SkuPalletRecord.updated_at)
+            db.execute(stmt)
+    if marker.get("extension_ids"):
+        db.execute(update(ExtensionRequest).where(
+            ExtensionRequest.id.in_(marker["extension_ids"]), ExtensionRequest.work_item_id == item_id,
+            ExtensionRequest.status == "expired", ExtensionRequest.decided_at.is_(None),
+            ExtensionRequest.decided_by.is_(None),
+        ).values(status="pending"))

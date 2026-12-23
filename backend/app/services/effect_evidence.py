@@ -57,7 +57,7 @@ def pending_effect_items(db: Session, force: bool) -> list[WorkItem]:
     statuses = ("pending_check", "unchanged", "worsened") if force else ("pending_check",)
     # 旧版已验收单可能只留下验收前结果，即使已标为改善，也要允许补采一次。
     historical = (WorkItem.status == "verified") & WorkItem.resolved_at.is_not(None)
-    rows = db.scalars(select(WorkItem).where(WorkItem.effect_status.in_(statuses) | historical).order_by(WorkItem.id))
+    rows = db.scalars(select(WorkItem).where(WorkItem.item_type != "daily_routine", WorkItem.effect_status.in_(statuses) | historical).order_by(WorkItem.id))
     return [wi for wi in rows if wi.effect_status in statuses or not has_verified_effect(wi)]
 
 

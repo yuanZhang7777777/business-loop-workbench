@@ -123,6 +123,7 @@ def _seed_synthetic_smoke_db(db) -> list[dict[str, str]]:
 
     op = User(
         login_name="smoke_operator",
+        must_change_password=True,
         display_name="合成运营甲",
         role="operator",
         department_id=dept_a.id,
@@ -469,6 +470,13 @@ def run_smoke_roles(repo_root: Path, *, work_dir: Path | None = None) -> dict[st
                         else f"non-admin path leak: {leaked}"
                     )
                     failures.append({**entry, "reason": reason})
+
+            if acc["role"] == "operator":
+                changed = client.post("/api/auth/change-password", headers=headers, json={
+                    "old_password": SYNTHETIC_PASSWORD, "new_password": "SmokeChanged_942",
+                })
+                if changed.status_code != 200 or client.get("/api/auth/me").json()["user"]["must_change_password"]:
+                    failures.append({"role": "operator", "reason": "self-service password change failed"})
 
         return {
             "ok": len(failures) == 0,

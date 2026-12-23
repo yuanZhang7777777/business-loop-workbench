@@ -122,6 +122,8 @@ export interface SkuPanelDispatchMetrics {
 }
 
 export interface SkuPanelWbDispatchPayload {
+  note?: string
+  taskTitle?: string
   sku: string
   mainSku?: string
   title?: string

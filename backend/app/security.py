@@ -150,9 +150,6 @@ def get_session_user(request: Request, db: Session = Depends(get_db)) -> User:
 
 
 def get_current_user(user: User = Depends(get_session_user)) -> User:
-    """改密前仅允许查询会话和改密，所有业务路由共用此门禁。"""
-    if user.must_change_password:
-        raise HTTPException(status_code=403, detail="请先设置个人密码，再进入工作台")
     return user
 
 

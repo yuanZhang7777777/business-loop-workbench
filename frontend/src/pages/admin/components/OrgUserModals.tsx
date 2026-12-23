@@ -73,8 +73,8 @@ const ALL_ROLES = [
 type InitialPasswordMode = 'pinyin_initial' | 'random'
 
 const PASSWORD_MODE_OPTIONS: { value: InitialPasswordMode; label: string }[] = [
-  { value: 'pinyin_initial', label: '既有初始化规则（强制首登改密）' },
-  { value: 'random', label: '10 位强随机临时密码（高安全，强制首登改密）' },
+  { value: 'pinyin_initial', label: '既有初始化规则' },
+  { value: 'random', label: '10 位强随机临时密码' },
 ]
 
 function parseAliases(raw?: string): string[] {
@@ -92,7 +92,7 @@ function parseAliases(raw?: string): string[] {
 }
 
 function copyAccountPassword(loginName: string, tempPassword: string, okText = '已复制账号与临时密码，请私发给同事') {
-  const txt = `工作台登录账号：${loginName}\n一次性临时密码：${tempPassword}\n首次登录请立即设置个人新密码。`
+  const txt = `工作台登录账号：${loginName}\n一次性临时密码：${tempPassword}\n登录后可在右上角修改个人密码。`
   if (!navigator.clipboard?.writeText) {
     message.warning('当前浏览器不支持一键复制，请手动选中复制')
     return
@@ -120,7 +120,7 @@ function downloadBatchPasswordsCsv(items: BatchResetPasswordItem[]) {
     ROLE_CN[it.role] || it.role,
     it.department_name || '',
     it.temp_password,
-    '首次登录请立即修改为个人新密码',
+    '登录后可在右上角修改个人密码',
   ])
   const csvBody = [header, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n')
   const blob = new Blob(['\uFEFF' + csvBody], { type: 'text/csv;charset=utf-8;' })
@@ -332,7 +332,7 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
       {createdInfo ? (
         <TempPasswordCard
           info={createdInfo}
-          alertText="一次性临时密码仅本次展示，请立即复制私发给同事；对方首次登录将强制修改为个人新密码。"
+          alertText="一次性临时密码仅本次展示，请立即复制私发给同事；对方登录后可在右上角修改个人密码。"
         />
       ) : (
         <Form form={form} layout="vertical" style={{ marginTop: 10 }}>
@@ -657,7 +657,7 @@ export const BatchResetPasswordModal: React.FC<BatchResetPasswordModalProps> = (
         </Space>
       ) : (
         <Space direction="vertical" size={12} style={{ width: '100%', marginTop: 8 }}>
-          <Alert type="info" showIcon style={{ fontSize: 12 }} message="适用于 D0 正式推广发号：请将生成的临时密码单独交给本人，强制首登改密、吊销旧会话并解除失败锁定；自动跳过操作者本人及非在职员工。" />
+          <Alert type="info" showIcon style={{ fontSize: 12 }} message="适用于 D0 正式推广发号：请将生成的临时密码单独交给本人，吊销旧会话并解除失败锁定；自动跳过操作者本人及非在职员工。" />
           <div>
             <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--wb-text)', marginBottom: 6 }}>初始密码规则</div>
             <Radio.Group value={passwordMode} onChange={(e) => setPasswordMode(e.target.value)} options={PASSWORD_MODE_OPTIONS} style={{ display: 'flex', flexDirection: 'column', gap: 4 }} />
@@ -717,7 +717,7 @@ export const TempPasswordResultModal: React.FC<{ result: TempPasswordInfo | null
       <Button key="close" onClick={onClose}>关闭</Button>,
     ]}
   >
-    {result && <TempPasswordCard info={result} alertText="该临时密码仅本次展示，请立即复制私发给同事；对方下次登录时系统将强制要求修改为个人密码。" />}
+    {result && <TempPasswordCard info={result} alertText="该临时密码仅本次展示，请立即复制私发给同事；对方登录后可在右上角修改个人密码。" />}
   </Modal>
 )
 

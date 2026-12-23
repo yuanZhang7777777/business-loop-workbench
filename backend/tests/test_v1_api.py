@@ -192,7 +192,7 @@ def test_standalone_account_password_reset_and_prod_guard(client: TestClient, mo
 
     login = client.post("/api/auth/login", json={"login_name": target_op["login_name"], "password": temp_pwd})
     assert login.status_code == 200
-    assert login.json()["user"]["must_change_password"] is True
+    assert login.json()["user"]["must_change_password"] is False
 
     same = client.post("/api/auth/change-password", json={"old_password": temp_pwd, "new_password": temp_pwd})
     assert same.status_code == 400

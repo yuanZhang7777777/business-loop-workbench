@@ -27,9 +27,11 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
+import { TodoCheck, TodoOrigin, TodoProgress, useTodoActions } from '../../components/shared/TodoActions'
 import { apiFetch } from '../../api/client'
 import {
   invalidateTasksQueries,
+  useFloatingTodoSummary,
   useTaskAssignees,
   useTaskItems,
   useTaskReviewStats,
@@ -220,6 +222,13 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
     }
   }
 
+  const summary = useFloatingTodoSummary(true)
+  const actions = useTodoActions(refreshAll)
+  const selected = (itemsQuery.data?.items || []).filter(x => actions.selected.includes(x.id))
+  const toComplete = selected.filter(x => x.can_quick_done).map(x => x.id)
+  const toVerify = selected.filter(x => isSupPlus && x.allowed_actions.includes('verify')).map(x => x.id)
+  useEffect(() => { actions.setSelected([]) }, [statusFilter, catFilter, overdueOnly, taskSearch, activeTab])
+
   const taskCols: ColumnsType<FloatingTodoItem> = [
     {
       title: '整改事项与来源',
@@ -234,11 +243,14 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
         return (
           <div>
             <Space size={4} wrap style={{ marginBottom: 2 }}>
+              <TodoCheck item={r} actions={actions} />
+              <TodoOrigin item={r} />
               <Tag color={cat.color} style={{ margin: 0, fontSize: 11 }}>{cat.label}</Tag>
               {r.is_overdue && <Tag color="red" style={{ margin: 0, fontSize: 11 }}>已超期</Tag>}
               {r.has_pending_extension && <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>延期审批中</Tag>}
             </Space>
-            <div style={{ fontWeight: 600, color: 'var(--wb-text)' }}>{r.title}</div>
+            <div className={actions.done.includes(r.id) ? 'wb-todo-completing' : undefined}
+              style={{ fontWeight: 600, color: 'var(--wb-text)' }}>{r.title}</div>
             <div style={{ fontSize: 11, color: 'var(--wb-text-3)' }}>
               {r.country || r.shop_name || r.sku ? (
                 <span className="wb-task-ids">
@@ -268,6 +280,7 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
       sorter: byText(r => r.baseline_metric_value),
       width: 230,
       render: (_, r) => {
+        if (r.is_daily_routine) return '日常处理，无需回验'
         const eff = EFFECT_STATUS_META[r.effect_status || ''] || { label: '待回验', color: 'default' }
         const observing = r.status !== 'verified'
         return (
@@ -450,6 +463,15 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
                     </Space>
                   </div>
 
+                  <TodoProgress data={summary.data?.today_progress} />
+                  {selected.length > 0 && (
+                    <Space wrap>
+                      {toComplete.length > 0 && <Button size="small" type="primary" loading={actions.busy}
+                        onClick={() => actions.run(toComplete, 'quick_done')}>一键已办（{toComplete.length}）</Button>}
+                      {toVerify.length > 0 && <Button size="small" loading={actions.busy}
+                        onClick={() => actions.run(toVerify, 'verify')}>一键验收（{toVerify.length}）</Button>}
+                    </Space>
+                  )}
                   {taskData && !itemsQuery.isError && (
                     <TaskStatusDistribution
                       items={taskData.items}
@@ -473,6 +495,16 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
                       loading={itemsQuery.isFetching}
                       dataSource={taskData?.items || []}
                       columns={taskCols}
+                      onChange={() => actions.setSelected([])}
+                      rowSelection={{
+                        selectedRowKeys: actions.selected,
+                        onChange: keys => actions.setSelected(keys.map(Number)),
+                        getTitleCheckboxProps: () => ({ 'aria-label': '全选当前页' }),
+                        getCheckboxProps: r => ({
+                          disabled: actions.busy || itemsQuery.isPlaceholderData || !(r.can_quick_done || (isSupPlus && r.allowed_actions.includes('verify'))),
+                          'aria-label': '批量选择 ' + r.title,
+                        }),
+                      }}
                       pagination={{ pageSize: 12, showSizeChanger: false }}
                       scroll={{ x: 1020 }}
                       expandable={{
@@ -517,7 +549,7 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
               children: (
                 <TasksReviewTab
                   reviewData={reviewQuery.data}
-                  items={itemsQuery.data?.items}
+                  items={itemsQuery.data?.items.filter(item => !item.is_daily_routine)}
                   itemsComplete={statusFilter === 'all' && catFilter === 'all' && !overdueOnly && !taskSearch
                     && !itemsQuery.isPlaceholderData && !itemsQuery.isError && !itemsQuery.isLoading}
                   onJumpToData={handleJump}

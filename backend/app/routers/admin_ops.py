@@ -244,7 +244,7 @@ def create_org_user(
         dingtalk_userid=clean_dd,
         employment_status="active",
         password_hash=hash_password(temp_pwd),
-        must_change_password=True,
+        must_change_password=False,
         note=payload.note.strip(),
     )
     try:
@@ -332,7 +332,7 @@ def batch_reset_org_passwords(
     for u in targets:
         temp_pwd = generate_initial_password(u.display_name, payload.password_mode)
         u.password_hash = hash_password(temp_pwd)
-        u.must_change_password = True
+        u.must_change_password = False
         target_ids.append(u.id)
         target_login_names.append(u.login_name)
         items.append(

@@ -11,7 +11,8 @@ import {
   RollbackOutlined,
   SearchOutlined,
 } from '@ant-design/icons'
-import { Alert, Badge, Button, Drawer, Empty, Form, Input, Modal, Select, Space, Spin, Tabs, Tag, Tooltip, Typography, message } from 'antd'
+import { Alert, Badge, Button, Checkbox, Drawer, Empty, Form, Input, Modal, Select, Space, Spin, Tabs, Tag, Tooltip, Typography, message } from 'antd'
+import { TodoCheck, TodoOrigin, TodoProgress, useTodoActions } from './shared/TodoActions'
 import { apiFetch } from '../api/client'
 import { useTaskItems } from '../api/hooks/useTasks'
 import { useAuth } from '../context/AuthContext'
@@ -124,6 +125,12 @@ export const FloatingTodoDrawer: React.FC<FloatingTodoDrawerProps> = ({
   const currentNavList: FloatingTodoItem[] =
     drawerTab === 'my_todo' ? filteredMyTodo : drawerTab === 'to_verify' ? filteredToVerify : []
 
+  const actions = useTodoActions(() => { onClearActiveTask?.(); onRefresh() })
+  const verifying = drawerTab === 'to_verify'
+  const eligible = currentNavList.filter(x => verifying ? x.allowed_actions.includes('verify') : x.can_quick_done)
+  const checkedIds = eligible.filter(x => actions.selected.includes(x.id)).map(x => x.id)
+  useEffect(() => { actions.setSelected([]) }, [drawerTab, keyword, sourceFilter, open])
+
   const activeIdx = currentNavList.findIndex((x) => x.id === activeTaskId)
 
   useEffect(() => {
@@ -223,6 +230,12 @@ export const FloatingTodoDrawer: React.FC<FloatingTodoDrawerProps> = ({
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
           <Space size={4} wrap>
+            {!direct && checkedIds.length > 0 && eligible.some(x => x.id === item.id) ? (
+              <Checkbox aria-label={'选择 ' + item.title} checked={checkedIds.includes(item.id)} disabled={actions.busy}
+                onClick={e => e.stopPropagation()}
+                onChange={e => actions.setSelected(e.target.checked ? [...checkedIds, item.id] : checkedIds.filter(id => id !== item.id))} />
+            ) : <TodoCheck item={item} actions={actions} />}
+            <TodoOrigin item={item} />
             <Tag color={cat.color} style={{ margin: 0, fontSize: 10 }}>
               {cat.label}
             </Tag>
@@ -250,7 +263,8 @@ export const FloatingTodoDrawer: React.FC<FloatingTodoDrawerProps> = ({
           )}
         </div>
 
-        <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--wb-text)', lineHeight: 1.45, marginBottom: 4 }}>
+        <div className={actions.done.includes(item.id) ? 'wb-todo-completing' : undefined}
+          style={{ fontWeight: 600, fontSize: 13, color: 'var(--wb-text)', lineHeight: 1.45, marginBottom: 4 }}>
           {item.title}
         </div>
 
@@ -445,6 +459,7 @@ export const FloatingTodoDrawer: React.FC<FloatingTodoDrawerProps> = ({
             </Space>
           </div>
 
+          <div style={{ padding: '6px 14px' }}><TodoProgress data={summary?.today_progress} /></div>
           {direct ? (
             <div style={{ padding: '8px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <strong className="wb-num">定位待办 #{activeTaskId}</strong>
@@ -493,6 +508,19 @@ export const FloatingTodoDrawer: React.FC<FloatingTodoDrawerProps> = ({
               style={{ marginBottom: 4 }}
               items={tabItems}
             />
+            {eligible.length > 0 && (
+              <Space wrap size={8} style={{ marginBottom: 6 }}>
+                <Checkbox checked={checkedIds.length === eligible.length} disabled={actions.busy}
+                  indeterminate={checkedIds.length > 0 && checkedIds.length < eligible.length}
+                  onChange={e => actions.setSelected(e.target.checked ? eligible.map(x => x.id) : [])}>
+                  全选当前页
+                </Checkbox>
+                <Button size="small" type="primary" disabled={!checkedIds.length} loading={actions.busy && !!checkedIds.length}
+                  onClick={() => actions.run(checkedIds, verifying ? 'verify' : 'quick_done')}>
+                  {verifying ? '一键验收' : '一键已办'}（{checkedIds.length}）
+                </Button>
+              </Space>
+            )}
           </div>
           </>
           )}
@@ -523,7 +551,8 @@ export const FloatingTodoDrawer: React.FC<FloatingTodoDrawerProps> = ({
                 ) : (
                   pendingExtensions.map(renderExtCard)
                 )
-              ) : currentNavList.length === 0 ? (
+              ) : !verifying && !summary.my_todo_count && summary.today_progress?.completed_today ? null
+                : currentNavList.length === 0 ? (
                 <Empty
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
                   description={drawerTab === 'my_todo' ? '当前暂无需要处理的待办' : '暂无待验收的下属整改单'}

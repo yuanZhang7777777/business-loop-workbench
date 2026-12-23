@@ -31,7 +31,7 @@ def _rate(numerator: int, denominator: int) -> float | None:
 
 def rollout_metrics(db: Session, now: datetime, period: str, supervisor_id: int | None) -> dict:
     people = select(User).where(User.employment_status == "active")
-    tasks = select(WorkItem)
+    tasks = select(WorkItem).where(WorkItem.item_type != "daily_routine")
     if supervisor_id is not None:
         supervisor = db.get(User, supervisor_id)
         if not supervisor or supervisor.role != "supervisor" or supervisor.employment_status != "active":
