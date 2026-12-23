@@ -568,3 +568,19 @@ def test_scoped_diagnosis_prioritizes_critical_tag_over_repeated_warnings():
     assert [t["tag"] for t in summary["topTags"]] == ["no_online_high_stock", "stockout_soon"]
     assert summary["topActions"] == ["立即核查下架原因并补刊登", "确认在途补货时间，必要时控制销售节奏"]
     assert result["narrative"]["priorityFocus"] == summary["topActions"][0]
+
+
+def test_scoped_diagnosis_prioritizes_restricted_no_online_over_deadstock_and_bleed():
+    from app.services.sku_panel_plugin import _scoped_json
+
+    restricted = {
+        "tags": ["no_online_restricted", "deadstock_risk", "margin_bleed", "high_ad_ratio"],
+        "sev": "critical",
+        "action": "暂停上架，转合规核查并评估线下处置",
+    }
+    doc = {"latestDay": "2026-12-22", "summary": {}, "rows": {"0": restricted}}
+    result = json.loads(_scoped_json("diagnosis", doc, [0], [3200]))
+    summary = result["summary"]
+    assert summary["topTags"][0]["tag"] == "no_online_restricted"
+    assert summary["topActions"][0] == "暂停上架，转合规核查并评估线下处置"
+    assert result["narrative"]["priorityFocus"] == "暂停上架，转合规核查并评估线下处置"

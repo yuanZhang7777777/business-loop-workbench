@@ -264,9 +264,10 @@ def _compute_keep_indices(parsed: _ParsedBaseData, scope_level: str, allowed_nam
     return [i for i in range(row_count) if seller_col[i] < s_len and seller_hit[seller_col[i]]]
 
 
-# 与上游诊断规则 v1 保持一致。多标签行的 action 只能代表其中一个标签。
+# 与上游诊断规则 v3 保持一致。多标签行的 action 只能代表其中一个标签。
 _DIAGNOSIS_RULES = {
     "no_online_high_stock": (95, "有库存无在线链接", "立即核查下架原因并补刊登"),
+    "no_online_restricted": (92, "受限品无在线链接", "暂停上架，转合规核查并评估线下处置"),
     "deadstock_risk": (90, "高库龄滞销死库风险", "评估死库计提风险，安排促销或清仓"),
     "margin_bleed": (85, "持续负毛利失血", "复核定价与履约费用，评估提价止损"),
     "stockout_soon": (70, "热卖快断货", "确认在途补货时间，必要时控制销售节奏"),
