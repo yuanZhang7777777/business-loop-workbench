@@ -1,0 +1,791 @@
+* {
+  box-sizing: border-box;
+}
+
+/* 长表、骨架和短页切换时保持同一可用宽度，避免表格反复跨过响应式断点。 */
+html { scrollbar-gutter: stable; }
+.wb-main-content :is(.ant-table-content, .ant-table-body) { overscroll-behavior-x: contain; }
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background: var(--wb-canvas);
+  color: var(--wb-text);
+  font-size: var(--wb-fs-base);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ==================== 顶部极简面包屑栏（48px · Mixpanel 方案 A） ==================== */
+.wb-header {
+  height: 48px !important;
+  line-height: 1.35 !important;
+  background: var(--wb-canvas) !important;
+  border-bottom: 1px solid var(--wb-divider);
+  padding: 0 20px !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  overflow: hidden;
+}
+
+.wb-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.wb-crumb-domain {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--wb-text-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wb-crumb-sep {
+  color: var(--wb-border-hover);
+  font-size: 12px;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.wb-header-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--wb-text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wb-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--wb-rail);
+  border: 1px solid var(--wb-divider);
+  color: var(--wb-text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+}
+
+.wb-freshness {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--wb-surface-subtle);
+  border: 1px solid var(--wb-divider);
+  font-size: 11.5px;
+  color: var(--wb-text-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wb-freshness-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.wb-dryrun-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-rail);
+  border: 1px solid var(--wb-border);
+  font-size: 11px;
+  color: var(--wb-text-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wb-header-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wb-header-right .ant-btn-text {
+  color: var(--wb-text-2);
+}
+
+.wb-header-right .ant-btn-text:hover {
+  color: var(--wb-text) !important;
+  background: var(--wb-rail) !important;
+}
+
+@media (max-width: 1540px) {
+  .wb-dryrun-detail {
+    display: none;
+  }
+}
+
+@media (max-width: 1420px) {
+  .wb-freshness-prefix {
+    display: none;
+  }
+  .wb-scope-pill {
+    max-width: 165px;
+  }
+}
+
+@media (max-width: 1320px) {
+  .wb-btn-label-lg {
+    display: none;
+  }
+}
+
+@media (max-width: 1200px) {
+  .wb-dryrun-tag {
+    display: none !important;
+  }
+  .wb-btn-label-md {
+    display: none;
+  }
+  .wb-crumb-domain,
+  .wb-crumb-sep {
+    display: none;
+  }
+  .wb-scope-pill {
+    max-width: 130px;
+  }
+}
+
+@media (max-width: 1060px) {
+  .wb-freshness-time {
+    display: none;
+  }
+}
+
+/* ==================== 左侧浅暖灰导航栏（Mixpanel 静态分组架构） ==================== */
+.wb-sider {
+  background: var(--wb-rail) !important;
+  border-right: 1px solid var(--wb-border);
+}
+
+.wb-sider .ant-layout-sider-children {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background: var(--wb-rail);
+}
+
+.wb-sider-brand {
+  height: 48px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 120ms ease;
+}
+
+.wb-sider-brand:hover {
+  opacity: 0.86;
+}
+
+.wb-sider-brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--wb-radius);
+  background: var(--wb-text);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.wb-sider-cta-wrap {
+  padding: 4px 12px 10px;
+  flex-shrink: 0;
+}
+
+.wb-sider-cta {
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--wb-radius);
+  background: var(--wb-primary);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.wb-sider-cta:hover {
+  background: var(--wb-primary-hover);
+}
+
+.wb-sider-cta:focus-visible {
+  outline: 2px solid var(--wb-primary);
+  outline-offset: 2px;
+}
+
+.wb-sider-cta-badge {
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wb-sider-nav {
+  flex: 1;
+  overflow-y: auto;
+  padding: 2px 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wb-sider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-sider-group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wb-text-3);
+  letter-spacing: 0.3px;
+  user-select: none;
+}
+
+.wb-nav-link {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 7px 9px;
+  border-radius: var(--wb-radius);
+  color: var(--wb-text-2);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.wb-nav-link:hover {
+  background: #eff0f4;
+  color: var(--wb-text);
+}
+
+.wb-nav-link:focus-visible {
+  outline: 2px solid var(--wb-primary);
+  outline-offset: -1px;
+}
+
+.wb-nav-link.active {
+  background: var(--wb-nav-active);
+  color: var(--wb-text);
+  font-weight: 600;
+}
+
+.wb-nav-link-icon {
+  font-size: 14px;
+  color: var(--wb-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: color 120ms ease;
+}
+
+.wb-nav-link:hover .wb-nav-link-icon {
+  color: var(--wb-text-2);
+}
+
+.wb-nav-link.active .wb-nav-link-icon {
+  color: var(--wb-primary);
+}
+
+.wb-nav-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-nav-new-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  border-radius: 99px;
+  background: var(--wb-primary-bg);
+  color: var(--wb-primary);
+  flex-shrink: 0;
+}
+
+.wb-nav-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--wb-danger-bg);
+  color: var(--wb-danger-fg);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.wb-sider-footer {
+  padding: 10px 12px;
+  border-top: 1px solid var(--wb-border);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-shrink: 0;
+}
+
+.wb-sider-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--wb-primary-bg);
+  color: var(--wb-primary);
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* ==================== 主内容画布与网格 ==================== */
+.wb-main-content {
+  container-type: inline-size;
+  padding: 18px 24px 32px;
+  max-width: 1640px;
+  width: 100%;
+  margin: 0 auto;
+  background: var(--wb-canvas);
+}
+
+/* 总览页双栏雷达 & 趋势结构响应式网格（随浮窗展开自动降为单栏） */
+.wb-radar-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--wb-space-3);
+}
+
+.wb-overview-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+@container (max-width: 900px) {
+  .wb-overview-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container (max-width: 820px) {
+  .wb-radar-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (min-width: 1120px) {
+  .wb-main-content.drawer-docked {
+    max-width: none;
+    padding-right: 396px;
+  }
+}
+
+@media (min-width: 1480px) {
+  .wb-main-content.drawer-docked {
+    padding-right: 420px;
+  }
+}
+
+.wb-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@container (max-width: 1320px) {
+  .wb-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 720px) {
+  .wb-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 460px) {
+  .wb-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Mixpanel 极简单行筛选条 */
+.wb-filter-bar {
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-lg);
+  padding: 8px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wb-space-2);
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* 筛选条与驾驶舱工具条：提升占位文字与边框对比度，消除“像被禁用”的灰白观感 */
+.wb-filter-bar .ant-select:not(.ant-select-disabled) .ant-select-selector,
+.wb-cockpit-toolbar .ant-select:not(.ant-select-disabled) .ant-select-selector,
+.wb-cockpit-toolbar .ant-picker {
+  border-color: #d4d8e2 !important;
+}
+
+.wb-filter-bar .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
+.wb-filter-bar .ant-select-focused:not(.ant-select-disabled) .ant-select-selector,
+.wb-cockpit-toolbar .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
+.wb-cockpit-toolbar .ant-select-focused:not(.ant-select-disabled) .ant-select-selector,
+.wb-cockpit-toolbar .ant-picker:hover,
+.wb-cockpit-toolbar .ant-picker-focused {
+  border-color: var(--wb-primary) !important;
+}
+
+.wb-filter-bar .ant-select-selection-placeholder,
+.wb-cockpit-toolbar .ant-select-selection-placeholder {
+  color: #555866 !important;
+  opacity: 1 !important;
+}
+
+.wb-cockpit-toolbar .wb-cockpit-operator-select .ant-select-selection-placeholder {
+  color: #4b5563 !important;
+}
+
+.wb-filter-bar .ant-select:not(.ant-select-disabled) .ant-select-arrow,
+.wb-cockpit-toolbar .ant-select:not(.ant-select-disabled) .ant-select-arrow,
+.wb-cockpit-toolbar .ant-picker-suffix {
+  color: #555866 !important;
+}
+
+/* Mixpanel 标志性连体分段日期胶囊 */
+.wb-seg-group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  overflow: hidden;
+  background: var(--wb-surface);
+  height: 26px;
+}
+
+.wb-seg-btn {
+  border: none;
+  border-right: 1px solid var(--wb-divider);
+  background: transparent;
+  color: var(--wb-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0 10px;
+  height: 100%;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.wb-seg-btn:last-child {
+  border-right: none;
+}
+
+.wb-seg-btn:hover {
+  background: var(--wb-surface-subtle);
+  color: var(--wb-text);
+}
+
+.wb-seg-btn.active {
+  background: var(--wb-nav-active);
+  color: var(--wb-text);
+  font-weight: 600;
+}
+
+.wb-seg-btn:focus-visible {
+  outline: 2px solid var(--wb-primary);
+  outline-offset: -2px;
+}
+
+.wb-section-card {
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-lg);
+  padding: 16px 18px;
+  min-width: 0;
+}
+
+.wb-jump-banner {
+  background: var(--wb-primary-bg);
+  border: 1px solid var(--wb-primary-border);
+  border-left: 3px solid var(--wb-primary);
+  border-radius: var(--wb-radius-lg);
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wb-space-3);
+  flex-wrap: wrap;
+}
+
+.wb-row-highlight > td {
+  background: var(--wb-primary-bg) !important;
+}
+
+.wb-clickable-row {
+  cursor: pointer;
+}
+
+.wb-clickable-row:hover > td {
+  background: var(--wb-surface-subtle) !important;
+}
+
+/* 右侧无遮罩待办速览浮窗（入口已统一收敛至左侧栏顶部主操作按钮） */
+.wb-float-drawer {
+  position: fixed;
+  top: 48px;
+  right: 0;
+  bottom: 0;
+  width: 376px;
+  max-width: calc(100vw - 16px);
+  background: var(--wb-surface);
+  border-left: 1px solid var(--wb-border);
+  box-shadow: var(--wb-shadow-float);
+  z-index: 860;
+  display: flex;
+  flex-direction: column;
+}
+
+@media (min-width: 1480px) {
+  .wb-float-drawer {
+    width: 400px;
+  }
+}
+
+.wb-todo-card {
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  border-left: 3px solid transparent;
+  border-radius: var(--wb-radius-lg);
+  padding: 11px 13px;
+  margin-bottom: 8px;
+  transition: border-color 120ms ease, background-color 120ms ease;
+  cursor: pointer;
+}
+
+.wb-todo-card:hover {
+  border-color: var(--wb-border-hover);
+  background: var(--wb-surface-subtle);
+}
+
+.wb-todo-card.active {
+  border-color: var(--wb-primary-border);
+  border-left-color: var(--wb-primary);
+  background: var(--wb-primary-bg);
+}
+
+/* ==================== AntD 全局去重框 & 去竖线表格覆写 ==================== */
+.ant-card {
+  border-color: var(--wb-border) !important;
+  box-shadow: none !important;
+}
+
+.ant-card .ant-card-head {
+  border-bottom-color: var(--wb-divider) !important;
+  min-height: 44px;
+}
+
+.ant-card .ant-card-head-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+/* Mixpanel 去竖线极简表格 */
+.ant-table-wrapper .ant-table {
+  background: var(--wb-surface);
+}
+
+.ant-table-wrapper .ant-table-thead > tr > th,
+.wb-data-table .ant-table-thead > tr > th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wb-text-3) !important;
+  background: var(--wb-surface) !important;
+  border-bottom: 1px solid var(--wb-border) !important;
+  white-space: nowrap;
+}
+
+.ant-table-wrapper .ant-table-thead > tr > th::before {
+  display: none !important;
+}
+
+.ant-table-wrapper .ant-table-tbody > tr > td,
+.wb-data-table .ant-table-tbody > tr > td {
+  font-size: 12.5px;
+  color: var(--wb-text);
+  border-bottom: 1px solid var(--wb-divider) !important;
+}
+
+.ant-table-wrapper .ant-table-tbody > tr:hover > td {
+  background: var(--wb-surface-subtle) !important;
+}
+
+.ant-table-wrapper .ant-table-container {
+  border-inline-start: none !important;
+  border-top: none !important;
+}
+
+.ant-table-wrapper .ant-table-bordered .ant-table-container,
+.ant-table-wrapper .ant-table-bordered .ant-table-cell {
+  border-inline-end: none !important;
+}
+
+/* 全站表格数值列强制不折行 + 两行紧凑表头 */
+.ant-table-wrapper .wb-num-right {
+  white-space: nowrap;
+}
+
+.wb-th-stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.25;
+  gap: 1px;
+}
+
+.wb-th-stack.is-left {
+  align-items: flex-start;
+}
+
+.wb-th-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--wb-text-3);
+}
+
+/* 后台哨兵卡片网格 */
+.wb-sentinel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: var(--wb-space-3);
+}
+
+.wb-sentinel-card {
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-lg);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 手机和平板使用抽屉导航，待办占满独立面板，宽表只在表格内滚动。 */
+@media (max-width: 1119px) {
+  .wb-header { padding: 0 12px !important; gap: 8px; }
+  .wb-header-right { justify-content: space-between; flex-wrap: wrap; }
+  .wb-main-content { padding: 14px 16px 28px; }
+  .wb-main-content > span:first-child { margin-bottom: 10px; }
+  .wb-float-drawer {
+    position: static;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    box-shadow: none;
+    border: 0;
+  }
+  .wb-todo-card { overflow-wrap: anywhere; }
+  .wb-main-content .ant-space-vertical > .ant-space-item { min-width: 0; }
+  .wb-main-content .ant-space-horizontal:not(td *) { flex-wrap: wrap; max-width: 100%; }
+  .wb-main-content .ant-segmented { max-width: 100%; }
+  .wb-main-content .ant-segmented-group { flex-wrap: wrap; }
+}
+
+@media (max-width: 576px) {
+  .wb-header-left {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 1px 6px;
+    justify-items: start;
+  }
+  .wb-header-title { grid-column: 1 / -1; font-size: 13px; }
+  .wb-scope-pill { max-width: none; padding: 0; border: 0; background: transparent; }
+  .wb-freshness { padding: 0; border: 0; }
+  .wb-main-content { padding: 12px 10px 24px; }
+  .wb-section-card { padding: 12px 10px; }
+  .wb-main-content .wb-cockpit-toolbar { position: static; }
+  .wb-main-content .wb-alert-banner-main { flex-basis: 100%; }
+  .wb-main-content .ant-segmented-item { flex: 1 1 auto; }
+  .wb-main-content .ant-segmented-item-label { white-space: normal; line-height: 1.4; padding-block: 6px; }
+  .wb-main-content .ant-pagination { flex-wrap: wrap; row-gap: 6px; }
+  .wb-main-content .wb-sentinel-grid { grid-template-columns: minmax(0, 1fr); }
+}

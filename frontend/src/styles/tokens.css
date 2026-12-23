@@ -1,0 +1,214 @@
+/* 经营闭环工作台 · 设计令牌唯一出处（Mixpanel 方案 A · 视觉规范见 docs/ARCHITECTURE.md §6）
+ * 全部文本/背景组合已通过 WCAG AA ≥ 4.5:1 实测校验，主色纯平无渐变，卡片圆角上限 10px
+ */
+:root {
+  /* 画布与表面：纯白主画布 + 浅暖灰左侧栏 */
+  --wb-canvas: #ffffff;
+  --wb-rail: #f7f7f9;
+  --wb-surface: #ffffff;
+  --wb-surface-subtle: #f8f9fb;
+  --wb-nav-active: #eaecef;
+  --wb-border: #e8eaef;
+  --wb-border-hover: #d1d5df;
+  --wb-divider: #f2f3f6;
+
+  /* 文本层级（中性墨灰 · WCAG ≥ 4.5:1 实测达标） */
+  --wb-text: #18191f;
+  --wb-text-2: #555866; /* 彩色浅底说明文字必须使用此令牌 */
+  --wb-text-3: #6b6f7e; /* 仅用于白底或 #f7f7f9 浅灰底 */
+  --wb-text-disabled: #9ca0ae; /* 仅禁用/占位，不承载信息 */
+
+  /* 主操作色（Mixpanel 纯平靛紫，严禁渐变） */
+  --wb-primary: #5c4ce6;
+  --wb-primary-hover: #4c3cd6;
+  --wb-primary-bg: #f2f0ff;
+  --wb-primary-border: #d7d1fa;
+
+  /* 强语义状态色（低饱和柔色胶囊体系） */
+  --wb-success-fg: #137347;
+  --wb-success-fill: #16a36a;
+  --wb-success-bg: #e9f8f0;
+  --wb-success-border: #c2ebd6;
+
+  --wb-warning-fg: #a85208;
+  --wb-warning-fill: #e5930c;
+  --wb-warning-bg: #fef5e7;
+  --wb-warning-border: #f8dcb0;
+
+  --wb-danger-fg: #c42b2b;
+  --wb-danger-fill: #e5484d;
+  --wb-danger-bg: #fdecec;
+  --wb-danger-border: #f7c7c7;
+
+  --wb-info-fill: #3b82f6;
+  --wb-info-bg: #eff6ff;
+
+  --wb-gray-fg: #555866;
+  --wb-gray-fill: #9ca0ae;
+  --wb-gray-bg: #f4f5f8;
+
+  /* 分类图表色板（Mixpanel 靛紫 / 晴蓝 / 青绿 / 中性灰，不借用红/琥珀状态色） */
+  --wb-cat-1: #5c4ce6;
+  --wb-cat-2: #0ea5e9;
+  --wb-cat-3: #14b8a6;
+  --wb-cat-4: #8b5cf6;
+  --wb-cat-5: #475569;
+  --wb-cat-6: #0284c7;
+  --wb-cat-7: #6366f1;
+  --wb-cat-8: #64748b;
+
+  /* 图表与热力矩阵色阶（均满足实测对比度 ≥ 4.5:1） */
+  --wb-chart-rev: #e8ebf4;
+  --wb-heat-dark-fg: #ffffff;
+
+  --wb-heat-g1-bg: #e9f8f0;
+  --wb-heat-g1-fg: #137347;
+  --wb-heat-g2-bg: #b8ecd1;
+  --wb-heat-g2-fg: #0d5836;
+  --wb-heat-g3-bg: #15803d;
+  --wb-heat-g4-bg: #0f5c2e;
+
+  --wb-heat-r1-bg: #fdecec;
+  --wb-heat-r1-fg: #a82424;
+  --wb-heat-r2-bg: #fac8c8;
+  --wb-heat-r2-fg: #8c1b1b;
+  --wb-heat-r3-bg: #cf2e2e;
+  --wb-heat-r4-bg: #9f1d1d;
+
+  --wb-heat-b1-bg: #f2f0ff;
+  --wb-heat-b1-fg: #4c3cd6;
+  --wb-heat-b2-bg: #d9d3fb;
+  --wb-heat-b2-fg: #3a2db0;
+  --wb-heat-b3-bg: #5c4ce6;
+  --wb-heat-b4-bg: #4334bf;
+
+  --wb-heat-a1-bg: #fef5e7;
+  --wb-heat-a1-fg: #9a4a07;
+  --wb-heat-a2-bg: #fbdca6;
+  --wb-heat-a2-fg: #7a3a05;
+  --wb-heat-a3-bg: #b45309;
+  --wb-heat-a4-bg: #8c3f06;
+
+  /* 圆角（10px 为全站卡片上限） */
+  --wb-radius-sm: 5px;
+  --wb-radius: 7px;
+  --wb-radius-lg: 10px;
+
+  /* 阴影（仅浮窗/抽屉/弹出层使用，普通卡片无阴影） */
+  --wb-shadow-float: 0 8px 24px rgba(24, 25, 31, 0.08);
+
+  /* 4px 栅格间距 */
+  --wb-space-1: 4px;
+  --wb-space-2: 8px;
+  --wb-space-3: 12px;
+  --wb-space-4: 16px;
+  --wb-space-6: 24px;
+
+  /* 字号 */
+  --wb-fs-xs: 12px;
+  --wb-fs-base: 13px;
+  --wb-fs-md: 14px;
+  --wb-fs-lg: 16px;
+  --wb-fs-xl: 20px;
+  --wb-fs-2xl: 24px;
+}
+
+.wb-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-num-right {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  display: inline-block;
+  width: 100%;
+}
+
+.wb-surface-card {
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-lg);
+  padding: var(--wb-space-4);
+}
+
+.wb-kpi-auto-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--wb-space-3);
+}
+
+/* Mixpanel 低饱和柔色胶囊 */
+.wb-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--wb-radius-sm);
+  font-size: var(--wb-fs-xs);
+  font-weight: 600;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.wb-pill-good { background: var(--wb-success-bg); color: var(--wb-success-fg); }
+.wb-pill-bad { background: var(--wb-danger-bg); color: var(--wb-danger-fg); }
+.wb-pill-warn { background: var(--wb-warning-bg); color: var(--wb-warning-fg); }
+.wb-pill-primary { background: var(--wb-primary-bg); color: var(--wb-primary); }
+.wb-pill-neutral { background: var(--wb-gray-bg); color: var(--wb-gray-fg); }
+
+/* 待办跳转目标行高亮：前 2s 琥珀浅底，之后保留左侧 3px 靛紫竖条 */
+@keyframes wbFocusFlash {
+  0% {
+    background-color: var(--wb-warning-bg);
+  }
+  80% {
+    background-color: var(--wb-warning-bg);
+  }
+  100% {
+    background-color: var(--wb-primary-bg);
+  }
+}
+
+.wb-row-focused > td {
+  background-color: var(--wb-primary-bg) !important;
+  animation: wbFocusFlash 2s ease forwards;
+}
+
+.wb-row-focused > td:first-child {
+  box-shadow: inset 3px 0 0 0 var(--wb-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-row-focused > td {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    /* 即便极短的全属性过渡，也会让弹层定位读到屏幕外的初始坐标。 */
+    transition-duration: 0s !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+.wb-task-ids { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 260px; }
+.wb-copy-text {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.wb-copy-text > span { overflow: hidden; text-overflow: ellipsis; }
+.wb-copy-text > button {
+  flex: none;
+  border: 0;
+  padding: 2px 4px;
+  line-height: 1;
+  font-size: 12px;
+  background: transparent;
+  color: var(--wb-text-3);
+  cursor: pointer;
+}
+.wb-copy-text > button:is(:hover, :focus-visible) { color: var(--wb-primary); }

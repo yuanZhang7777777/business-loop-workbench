@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN" data-entry="auto">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>经营闭环工作台 · 集团事业一部</title>
+    <style>
+      body { margin: 0; }
+      #entry, #entry * { box-sizing: border-box; }
+      #entry {
+        min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+        padding: 16px; background: #f7f7f9; color: #18191f;
+        font: 14px/1.55 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      #entry article {
+        width: min(100%, 472px); min-width: 0; text-align: center; padding: clamp(18px, 4vw, 28px);
+        background: white; border: 1px solid #e8eaef; border-radius: 10px;
+      }
+      #entry b {
+        display: inline-grid; place-items: center; width: 42px; height: 42px;
+        color: white; background: #18191f; border-radius: 10px; font-size: 19px;
+      }
+      #entry h1 { margin: 10px 0 4px; font-size: clamp(17px, 4vw, 20px); }
+      #entry p { font-size: 13px; margin: 8px 0 0; color: #555866; }
+      html:not([data-entry="login"]) #entry-form { display: none; }
+      #entry fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+      #entry label { display: block; margin: 18px 0 6px; text-align: left; font-weight: 500; }
+      #entry input {
+        border: 1px solid #d1d5df; border-radius: 7px; font: inherit;
+        font-size: 16px; color: #18191f; width: 100%; height: 44px; padding: 0 12px;
+      }
+      #entry input::placeholder { font-size: 14px; color: #6b6f7e; }
+      #entry input:focus, #entry button:focus-visible { outline: 2px solid #5c4ce6; outline-offset: 2px; }
+      #entry button { cursor: pointer; border: 0; font: inherit; background: transparent; color: #4c3cd6; }
+      #entry .password { position: relative; }
+      #entry .password input { padding-right: 62px; }
+      #entry .password button { position: absolute; top: 0; right: 0; width: 58px; height: 44px; }
+      #entry button[type="submit"] {
+        width: 100%; height: 44px; margin-top: 22px; font-size: 16px; font-weight: 600;
+        border-radius: 7px; color: white; background: #5c4ce6;
+      }
+      #entry button[type="submit"]:hover { background: #4c3cd6; }
+      #entry button:disabled { opacity: .68; cursor: wait; }
+      #entry #entry-warning { color: #a85208; }
+      #entry #entry-error { color: #c42b2b; }
+      #entry p:empty { display: none; }
+      #entry #entry-retry { margin-top: 8px; min-height: 36px; }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <main id="entry">
+        <article>
+          <b aria-hidden="true">经</b>
+          <h1>经营闭环工作台 · 集团事业一部</h1>
+          <form id="entry-form" action="/api/auth/login?cookie_only=true" method="post">
+            <p>账号为本人中文姓名；初始密码为姓名拼音首字母小写 + 123456（如张三：zs123456），首次登录后需修改为个人密码。</p>
+            <fieldset disabled>
+              <label for="entry-user">登录账号（本人中文姓名）</label>
+              <input id="entry-user" name="login_name" autocomplete="username" required maxlength="80" placeholder="请输入本人中文姓名（如：张三）" />
+              <label for="entry-password">登录密码</label>
+              <div class="password">
+                <input id="entry-password" name="password" type="password" autocomplete="current-password" required maxlength="128" placeholder="首登：拼音首字母小写+123456（如 zs123456）" />
+                <button type="button" aria-controls="entry-password" aria-label="显示密码">显示</button>
+              </div>
+              <p id="entry-warning" hidden>当前连接未加密，请勿使用其他系统的密码。</p>
+              <button type="submit" disabled>登录</button>
+            </fieldset>
+            <p>忘记密码或账号锁定？请联系管理员重置并解锁。</p>
+          </form>
+          <p id="entry-status" role="status">正在加载…</p>
+          <p id="entry-error" role="alert"></p>
+          <button id="entry-retry" type="button" hidden>重新加载</button>
+          <noscript>请启用 JavaScript 后刷新页面。</noscript>
+        </article>
+      </main>
+    </div>
+    <script>
+      // 入口脚本本身下载失败时，也能重新加载并保留原有深链。
+      document.getElementById('entry-retry').onclick = () => location.reload()
+      setTimeout(() => {
+        const entry = document.getElementById('entry')
+        if (entry && !entry.dataset.ready) {
+          document.getElementById('entry-status').textContent = '加载时间较长，请检查网络或重新加载。'
+          document.getElementById('entry-retry').hidden = false
+        }
+      }, 8000)
+    </script>
+    <script type="module" src="/src/entry.ts"></script>
+  </body>
+</html>

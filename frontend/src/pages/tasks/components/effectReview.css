@@ -1,0 +1,79 @@
+.wb-effect-review {
+  container-type: inline-size;
+  color: var(--wb-text);
+  font-size: var(--wb-fs-base);
+  min-width: 0;
+}
+
+.wb-effect-review header,
+.wb-effect-groups {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.wb-effect-review header { color: var(--wb-text-2); }
+.wb-effect-review header strong { font-size: var(--wb-fs-md); color: var(--wb-text); }
+.wb-effect-improved::before,
+.wb-effect-follow::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  margin-right: 6px;
+  background: var(--wb-success-fill);
+}
+.wb-effect-follow::before { background: var(--wb-warning-fill); }
+
+.wb-effect-track {
+  display: flex;
+  margin-top: 8px;
+  height: 10px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.wb-effect-note,
+.wb-effect-list small {
+  display: block;
+  margin: 5px 0 0;
+  color: var(--wb-text-2);
+  font-size: var(--wb-fs-xs);
+}
+
+.wb-effect-groups { margin-top: 12px; gap: 6px; }
+.wb-effect-groups button {
+  padding: 4px 10px;
+  color: var(--wb-text-2);
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  cursor: pointer;
+  font: inherit;
+}
+.wb-effect-groups button:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  color: var(--wb-primary-hover);
+  border-color: var(--wb-primary-border);
+  background: var(--wb-primary-bg);
+}
+.wb-effect-groups button[aria-pressed="true"] { font-weight: 600; }
+.wb-effect-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.wb-effect-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 6px 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--wb-border);
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.wb-effect-list .ant-btn { justify-self: start; }
+.wb-effect-review .ant-pagination { justify-content: end; }
+
+@container (max-width: 650px) {
+  .wb-effect-list li { grid-template-columns: minmax(0, 1fr); }
+  .wb-effect-review header { gap: 4px 12px; }
+  .wb-effect-review header strong { width: 100%; }
+}

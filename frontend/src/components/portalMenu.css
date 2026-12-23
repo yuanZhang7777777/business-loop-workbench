@@ -1,0 +1,48 @@
+.wb-portal-menu {
+  width: min(296px, calc(100vw - 48px));
+  max-height: min(440px, calc(100dvh - 110px));
+  overflow: auto;
+  color: var(--wb-text-2);
+  font-size: 13px;
+}
+.wb-portal-menu section + section {
+  border-top: 1px solid var(--wb-border);
+  padding-top: 8px;
+  margin-top: 6px;
+}
+.wb-portal-menu h3 {
+  font-size: 12px;
+  font-weight: 500;
+  margin: 2px 8px 4px;
+  color: var(--wb-text-2);
+}
+.wb-portal-menu a {
+  display: flex;
+  align-items: center;
+  padding: 9px 8px;
+  gap: 8px;
+  border-radius: 6px;
+  color: var(--wb-text);
+  font-weight: 500;
+}
+.wb-portal-menu a:hover, .wb-portal-menu a:focus-visible {
+  background: var(--wb-surface-subtle);
+  color: var(--wb-primary);
+}
+.wb-portal-menu a > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wb-portal-menu small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--wb-text-2);
+}
+.wb-portal-menu a .ant-tag {
+  max-width: 38%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin: 0;
+}

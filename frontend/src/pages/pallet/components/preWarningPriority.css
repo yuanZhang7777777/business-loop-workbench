@@ -1,0 +1,53 @@
+.wb-priority {
+  min-width: 0;
+  color: var(--wb-text-2);
+  font-size: 12px;
+}
+
+.wb-priority-heading,
+.wb-priority-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.wb-priority-heading {
+  margin-bottom: 6px;
+  color: var(--wb-text);
+  font-size: 14px;
+}
+
+.wb-priority .wb-metric-bars figcaption strong {
+  font: inherit;
+  color: inherit;
+}
+
+.wb-priority .wb-metric-row {
+  padding: 5px 6px;
+  border-left: 2px solid transparent;
+}
+
+.wb-priority .wb-metric-row:has([aria-current="true"]) {
+  background: var(--wb-primary-bg);
+  border-left-color: var(--wb-primary);
+}
+
+.wb-priority-info {
+  border-top: 1px solid var(--wb-border);
+  padding-top: 8px;
+  margin-top: 6px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.wb-priority-info strong {
+  color: var(--wb-text);
+}
+
+.wb-priority-reason {
+  margin-right: 8px;
+  color: var(--wb-warning-fg);
+  font-weight: 600;
+}

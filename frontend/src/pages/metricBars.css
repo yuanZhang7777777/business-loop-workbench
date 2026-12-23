@@ -1,0 +1,90 @@
+.wb-metric-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 410px), 1fr));
+  gap: 16px 28px;
+  align-items: start;
+}
+
+.wb-metric-bars,
+.wb-task-stages {
+  margin: 0;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--wb-text-2);
+}
+
+.wb-metric-bars { container-type: inline-size; }
+.wb-metric-bars figcaption,
+.wb-task-stages figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin-bottom: 8px;
+}
+
+.wb-metric-bars figcaption strong,
+.wb-task-stages figcaption strong {
+  color: var(--wb-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.wb-metric-row {
+  display: grid;
+  grid-template-columns: minmax(0, 31%) 1fr minmax(0, 34%);
+  align-items: center;
+  gap: 5px 12px;
+  padding: 4px 0;
+  color: var(--wb-text);
+  text-align: left;
+}
+
+button.wb-metric-row {
+  font: inherit;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: var(--wb-radius-sm);
+  cursor: pointer;
+}
+
+button.wb-metric-row:is(:hover, :focus-visible) { background: var(--wb-primary-bg); }
+button.wb-metric-row .wb-metric-name { color: var(--wb-primary-hover); }
+.wb-metric-name { overflow-wrap: anywhere; }
+.wb-metric-value {
+  display: flex;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 0 8px;
+  flex-wrap: wrap;
+  white-space: nowrap;
+  color: var(--wb-text-2);
+}
+.wb-metric-value strong { color: var(--wb-text); font-weight: 600; }
+.wb-metric-track,
+.wb-task-stages-track {
+  display: flex;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--wb-divider);
+  height: 7px;
+}
+.wb-metric-track > span { border-radius: inherit; }
+@container (max-width: 480px) {
+  .wb-metric-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .wb-metric-track { grid-column: 1 / -1; grid-row: 2; }
+}
+
+.wb-task-stages-track { height: 12px; }
+.wb-task-stages-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin-top: 8px;
+}
+.wb-task-stages-key > span { display: inline-flex; align-items: center; gap: 6px; }
+.wb-task-stages-key i { width: 9px; height: 9px; border-radius: 2px; }
+.wb-task-stages-key strong { color: var(--wb-text); font-size: 13px; }
+.wb-task-stages-key em { font-style: normal; color: var(--wb-danger-fg); }

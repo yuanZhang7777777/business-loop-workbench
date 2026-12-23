@@ -1,0 +1,26 @@
+# 敏感冷启动数据、真实员工名册与凭据（严禁提交）
+seed-reference/
+.env
+.env.*
+secrets/
+
+# 本地运行数据库与日志
+backend/data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+logs/
+*.log
+workbench.pids.json
+
+# Python / Node 依赖与构建产物
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+frontend/dist/
+.DS_Store
+Thumbs.db

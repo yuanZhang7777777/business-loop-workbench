@@ -1,0 +1,644 @@
+/* 视图 A 板块 4–6 样式 · Mixpanel 方案 A（去双层套娃边框、去竖线、纯白通透表面） */
+
+.cockpit-lower-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.cockpit-lower-section {
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-lg);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--wb-space-3);
+  width: 100%;
+  min-width: 0;
+}
+
+.cockpit-lower-header,
+.cockpit-finance-toolbar,
+.cockpit-heat-card-head,
+.cockpit-swing-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wb-space-2);
+  flex-wrap: wrap;
+}
+
+.cockpit-lower-title-group,
+.cockpit-finance-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--wb-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.cockpit-lower-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--wb-text);
+  line-height: 1.4;
+}
+
+.cockpit-lower-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--wb-fs-xs);
+  color: var(--wb-text-2);
+}
+
+.cockpit-lower-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--wb-gray-bg);
+  color: var(--wb-text-2);
+  font-size: var(--wb-fs-xs);
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.cockpit-lower-pill-primary {
+  background: var(--wb-primary-bg);
+  color: var(--wb-primary);
+  font-weight: 600;
+}
+
+.cockpit-lower-updating {
+  font-size: var(--wb-fs-xs);
+  color: var(--wb-primary);
+  white-space: nowrap;
+}
+
+/* 通用高密度表格壳（去外层套娃重边框，保留滚动容器与粘性表头实底色） */
+.cockpit-lower-table-wrap,
+.cockpit-heat-scroll,
+.cockpit-finance-scroll {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  background: var(--wb-surface);
+}
+
+.cockpit-refund-scroll {
+  max-height: 480px;
+}
+
+.cockpit-heat-scroll {
+  max-height: 360px;
+}
+
+.cockpit-finance-scroll {
+  max-height: 620px;
+}
+
+.cockpit-lower-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--wb-fs-xs);
+  color: var(--wb-text);
+}
+
+.cockpit-lower-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--wb-surface);
+  color: var(--wb-text-3);
+  font-weight: 600;
+  font-size: var(--wb-fs-xs);
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--wb-border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.cockpit-lower-table thead th.num,
+.cockpit-lower-table tbody td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cockpit-lower-table thead th.center,
+.cockpit-lower-table tbody td.center {
+  text-align: center;
+  white-space: nowrap;
+}
+
+.cockpit-lower-table tbody td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--wb-divider);
+  background: var(--wb-surface);
+  vertical-align: middle;
+}
+
+.cockpit-lower-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.cockpit-lower-table tbody tr:hover td {
+  background: var(--wb-surface-subtle);
+}
+
+.cockpit-lower-table thead th.sticky-col {
+  position: sticky;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  background: var(--wb-surface);
+  border-right: 1px solid var(--wb-divider);
+}
+
+.cockpit-lower-table tbody td.sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--wb-surface);
+  border-right: 1px solid var(--wb-divider);
+}
+
+.cockpit-lower-table tbody tr:hover td.sticky-col {
+  background: var(--wb-surface-subtle);
+}
+
+/* 待办回跳定位高亮：2s 琥珀柔底 + 持久左侧 3px 靛紫竖条 */
+@keyframes cockpitLowerFocusFlash {
+  0% {
+    background-color: var(--wb-warning-bg);
+  }
+  80% {
+    background-color: var(--wb-warning-bg);
+  }
+  100% {
+    background-color: var(--wb-primary-bg);
+  }
+}
+
+.cockpit-lower-table tbody tr.cockpit-row-focused > td,
+.cockpit-lower-table tbody tr.cockpit-row-focused:hover > td,
+.cockpit-lower-table tbody tr.cockpit-row-focused > td.sticky-col,
+.cockpit-lower-table tbody tr.cockpit-row-focused:hover > td.sticky-col {
+  background-color: var(--wb-primary-bg);
+  animation: cockpitLowerFocusFlash 2s ease forwards;
+}
+
+.cockpit-lower-table tbody tr.cockpit-row-focused > td:first-child {
+  box-shadow: inset 3px 0 0 0 var(--wb-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cockpit-lower-table tbody tr.cockpit-row-focused > td,
+  .cockpit-lower-table tbody tr.cockpit-row-focused > td.sticky-col {
+    animation: none;
+    background-color: var(--wb-warning-bg);
+  }
+}
+
+/* 板块 4 子 SKU 与店铺链接 */
+.cockpit-sku-main {
+  font-weight: 600;
+  color: var(--wb-text);
+  font-size: var(--wb-fs-base);
+  line-height: 1.35;
+}
+
+.cockpit-sku-sub {
+  font-size: 11px;
+  color: var(--wb-text-3);
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cockpit-shop-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  color: var(--wb-primary);
+  font-weight: 600;
+  font-size: var(--wb-fs-xs);
+  cursor: pointer;
+  text-align: left;
+  transition: color 120ms ease;
+}
+
+.cockpit-shop-link:hover {
+  color: var(--wb-primary-hover);
+  text-decoration: underline;
+}
+
+.cockpit-shop-link:focus-visible {
+  outline: 2px solid var(--wb-primary);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
+.cockpit-dispatched-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-gray-bg);
+  color: var(--wb-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 板块 5 热力排行矩阵 */
+.cockpit-heat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--wb-space-3);
+}
+
+.cockpit-heat-grid.single {
+  grid-template-columns: 1fr;
+}
+
+@container (max-width: 1080px) {
+  .cockpit-heat-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cockpit-heat-card,
+.cockpit-swing-card {
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-lg);
+  background: var(--wb-surface);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--wb-space-2);
+  min-width: 0;
+}
+
+.cockpit-heat-card-title,
+.cockpit-swing-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--wb-fs-base);
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.cockpit-heat-tone-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.cockpit-heat-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--wb-text-3);
+}
+
+.cockpit-heat-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid var(--wb-border);
+  display: inline-block;
+}
+
+.cockpit-heat-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--wb-fs-xs);
+}
+
+.cockpit-heat-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--wb-surface);
+  color: var(--wb-text-3);
+  font-weight: 600;
+  font-size: 11px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--wb-border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.cockpit-heat-table thead th:first-child {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  background: var(--wb-surface);
+  text-align: left;
+  border-right: 1px solid var(--wb-divider);
+  min-width: 156px;
+  max-width: 210px;
+}
+
+.cockpit-heat-table tbody td {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--wb-divider);
+  background: var(--wb-surface);
+  vertical-align: middle;
+}
+
+.cockpit-heat-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.cockpit-heat-table tbody td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--wb-surface);
+  border-right: 1px solid var(--wb-divider);
+  min-width: 156px;
+  max-width: 210px;
+}
+
+.cockpit-heat-table tbody tr:hover td:first-child {
+  background: var(--wb-surface-subtle);
+}
+
+.cockpit-heat-name,
+.cockpit-heat-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 190px;
+  display: block;
+}
+
+.cockpit-heat-name {
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.cockpit-heat-sub {
+  font-size: 11px;
+  color: var(--wb-text-3);
+}
+
+.cockpit-heat-sum {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+  min-width: 78px;
+  padding: 5px 8px !important;
+  background: var(--wb-surface-subtle) !important;
+  border-right: 1px solid var(--wb-divider);
+}
+
+.cockpit-heat-cell-td {
+  padding: 3px !important;
+  text-align: right;
+  min-width: 68px;
+}
+
+.cockpit-heat-cell-box {
+  display: block;
+  width: 100%;
+  padding: 4px 6px;
+  border-radius: var(--wb-radius-sm);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  line-height: 1.3;
+  text-align: right;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.cockpit-heat-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--wb-text-3);
+}
+
+/* 板块 5 订单异动 TOP5 */
+.cockpit-swing-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wb-space-2);
+  padding-top: var(--wb-space-3);
+  border-top: 1px solid var(--wb-divider);
+}
+
+.cockpit-swing-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--wb-space-3);
+}
+
+@container (max-width: 1120px) {
+  .cockpit-swing-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cockpit-swing-tag-surge,
+.cockpit-swing-tag-drop {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--wb-radius-sm);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cockpit-swing-tag-surge {
+  background: var(--wb-success-bg);
+  color: var(--wb-success-fg);
+}
+
+.cockpit-swing-tag-drop {
+  background: var(--wb-danger-bg);
+  color: var(--wb-danger-fg);
+}
+
+/* 板块 6 月度财报树形表（单列全宽 · 防截断） */
+.cockpit-finance-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--wb-fs-base);
+  color: var(--wb-text);
+}
+
+.cockpit-finance-table thead th,
+.cockpit-finance-table tbody td {
+  padding: 9px 12px;
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  min-width: 116px;
+}
+
+.cockpit-finance-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--wb-surface);
+  color: var(--wb-text-3);
+  font-weight: 600;
+  font-size: var(--wb-fs-xs);
+  padding-top: 9px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--wb-border);
+}
+
+.cockpit-finance-table tbody td {
+  border-bottom: 1px solid var(--wb-divider);
+  background: var(--wb-surface);
+  vertical-align: middle;
+}
+
+.cockpit-finance-table thead th.finance-col-wide,
+.cockpit-finance-table tbody td.finance-col-wide {
+  min-width: 124px;
+}
+
+.cockpit-finance-table thead th.finance-col-margin,
+.cockpit-finance-table tbody td.finance-col-margin {
+  min-width: 108px;
+}
+
+.cockpit-finance-table thead th.finance-dim-col,
+.cockpit-finance-table tbody td.finance-dim-col {
+  position: sticky;
+  left: 0;
+  text-align: left;
+  min-width: 216px;
+  max-width: 260px;
+  border-right: 1px solid var(--wb-divider);
+}
+
+.cockpit-finance-table thead th.finance-dim-col {
+  top: 0;
+  z-index: 4;
+  background: var(--wb-surface);
+}
+
+.cockpit-finance-table tbody td.finance-dim-col {
+  z-index: 2;
+  background: var(--wb-surface);
+}
+
+.cockpit-finance-table tbody tr.is-total-root td,
+.cockpit-finance-table tbody tr.is-total-root td.finance-dim-col {
+  background: var(--wb-surface-subtle);
+  border-bottom-color: var(--wb-border);
+  font-weight: 600;
+}
+
+.cockpit-finance-table tbody tr.is-level-0:not(.is-total-root) td {
+  border-top: 1px solid var(--wb-border);
+}
+
+.cockpit-finance-table tbody tr:hover td,
+.cockpit-finance-table tbody tr:hover td.finance-dim-col {
+  background: var(--wb-surface-subtle);
+}
+
+.cockpit-finance-table tbody tr.is-total-root:hover td,
+.cockpit-finance-table tbody tr.is-total-root:hover td.finance-dim-col {
+  background: var(--wb-divider);
+}
+
+.cockpit-finance-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.cockpit-finance-dim-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cockpit-tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-surface);
+  color: var(--wb-text-2);
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  font-size: 10px;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+.cockpit-tree-toggle:hover {
+  border-color: var(--wb-primary);
+  color: var(--wb-primary);
+}
+
+.cockpit-tree-toggle:focus-visible {
+  outline: 2px solid var(--wb-primary);
+  outline-offset: 1px;
+}
+
+.cockpit-tree-leaf-dot {
+  display: inline-block;
+  width: 20px;
+  text-align: center;
+  color: var(--wb-text-3);
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+.cockpit-finance-amount {
+  font-size: var(--wb-fs-base);
+  line-height: 1.35;
+  color: var(--wb-text);
+  white-space: nowrap;
+}
+
+.cockpit-finance-pct {
+  font-size: var(--wb-fs-xs);
+  line-height: 1.3;
+  color: var(--wb-text-3);
+  margin-top: 2px;
+  white-space: nowrap;
+}
+
+.cockpit-finance-margin {
+  font-size: var(--wb-fs-base);
+  font-weight: 600;
+  white-space: nowrap;
+}

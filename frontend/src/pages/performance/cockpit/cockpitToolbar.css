@@ -1,0 +1,47 @@
+.wb-cockpit-toolbar .wb-cockpit-datepicker:not(.ant-picker-disabled),
+.wb-cockpit-toolbar .wb-cockpit-datepicker:not(.ant-picker-disabled) input {
+  cursor: pointer;
+  caret-color: transparent;
+}
+
+.wb-cockpit-toolbar .wb-date-picker-group .wb-latest-date-tag {
+  height: 24px;
+  border-radius: var(--wb-radius);
+}
+
+.wb-date-picker-group .wb-latest-date-tag:enabled {
+  cursor: pointer;
+  color: var(--wb-primary);
+  background: var(--wb-surface);
+}
+
+.wb-date-picker-group .wb-latest-date-tag:enabled:hover {
+  border-color: var(--wb-primary);
+}
+
+.ant-picker-cell .wb-cal-keyboard-day {
+  outline: 2px solid var(--wb-primary);
+  outline-offset: 1px;
+}
+
+.wb-cockpit-toolbar .wb-cockpit-toolbar-right {
+  min-width: min(100%, 240px);
+  min-height: 24px;
+  justify-content: flex-end;
+}
+
+.wb-cockpit-toolbar-right .wb-toolbar-updating {
+  order: -1;
+  min-width: 4em;
+  color: var(--wb-primary);
+  font-size: 11px;
+}
+
+@media (max-width: 767px) {
+  .wb-cockpit-toolbar .wb-cockpit-toolbar-right {
+    justify-content: flex-start;
+  }
+  .wb-cockpit-toolbar-right .wb-toolbar-updating {
+    order: 1;
+  }
+}

@@ -1,0 +1,16 @@
+# 安装前替换所有 @...@ 占位符，准备好 WORKBENCH_LOGS_DIR 对应的日志目录。
+# 使用北京时间的主机，运行账号须有 dws 只读权限。安装至 cron.d 时去掉 .cron 后缀。
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CRON_TZ=Asia/Shanghai
+MAILTO=""
+WB="@WB@"
+LOG_DIR="@LOG_DIR@"
+ENV_FILE="@ENV_FILE@"
+EXTRACT_PY="@EXTRACT_PY@"
+DWS_BIN="@DWS_BIN@"
+# 三个核心步骤默认限 900s / 120s / 360s（合计 23 分钟），外层 25 分钟后发 TERM，再留 60 秒收尾告警。
+45 8,14 * * * @RUN_USER@ nice -n 10 ionice -c2 -n7 timeout -k 60s 25m bash "$WB/scripts/ops/daily_sync.sh" >> "$LOG_DIR/daily_sync.log" 2>&1
+15 10 * * * @RUN_USER@ nice -n 10 ionice -c2 -n7 timeout -k 60s 25m bash "$WB/scripts/ops/daily_sync.sh" >> "$LOG_DIR/daily_sync.log" 2>&1
+15 9 * * * @RUN_USER@ bash "$WB/scripts/ops/dingtalk_dispatch.sh" --digest --limit 100 >> "$LOG_DIR/dingtalk_dispatch.log" 2>&1
+*/5 8-22 * * * @RUN_USER@ bash "$WB/scripts/ops/dingtalk_dispatch.sh" --limit 50 --min-age-seconds 60 --quiet-empty >> "$LOG_DIR/dingtalk_dispatch.log" 2>&1

@@ -1,0 +1,11 @@
+# 安装前将 @LOG_DIR@、@RUN_USER@、@RUN_GROUP@ 替换成工作台日志目录、服务用户和组。
+"@LOG_DIR@/daily_sync.log" "@LOG_DIR@/dingtalk_dispatch.log" {
+    su @RUN_USER@ @RUN_GROUP@
+    weekly
+    rotate 8
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0600 @RUN_USER@ @RUN_GROUP@
+}
