@@ -520,6 +520,18 @@ def test_stage1_modules_forbid_db_and_fastapi_imports():
 # ============================================================================
 
 
+def test_plm_group_owner_fallback_env(monkeypatch):
+    from app.services.hermes_extract_sources import _load_plm_group_owner_fallback as load
+    key = "HERMES_PLM_GROUP_OWNER_FALLBACK"
+    monkeypatch.delenv(key, raising=False)
+    assert load() == {}
+    for raw in ("", "{bad", "[]", "=空组，空人=;坏项,多=个=等号"):
+        monkeypatch.setenv(key, raw)
+        assert load() == {}
+    monkeypatch.setenv(key, '{"合成海外仓三组":"合成主管丙","无效":null}')
+    assert load() == {"合成海外仓三组": "合成主管丙"}
+
+
 def test_m7_normalize_salesperson_key_and_p04_four_step_resolution(monkeypatch):
     from app.services import hermes_extract_sources as src_mod
     from app.services.hermes_formulas import normalize_salesperson_key
@@ -530,8 +542,8 @@ def test_m7_normalize_salesperson_key_and_p04_four_step_resolution(monkeypatch):
     assert normalize_salesperson_key("") == ""
 
     # 使用合成兜底组别验证步骤③优先级（绝不在测试中出现真实员工姓名）
-    monkeypatch.setitem(src_mod._PLM_GROUP_OWNER_FALLBACK, "合成海外仓兜底组", "合成兜底主管Z")
-    monkeypatch.setitem(src_mod._PLM_GROUP_OWNER_FALLBACK, "Shopee测试一部", "应被覆盖的旧兜底主管")
+    monkeypatch.setitem(src_mod._PLM_GROUP_OWNER_FALLBACK, "合成海外仓兜底组", "合成旧主管")
+    monkeypatch.setenv("HERMES_PLM_GROUP_OWNER_FALLBACK", "合成海外仓兜底组=合成兜底主管Z,Shopee测试一部=合成旧主管，合成二组=合成主管乙")
 
     dept_owner_map = {
         "Shopee测试一部": "测试主管甲",
@@ -559,6 +571,7 @@ def test_m7_normalize_salesperson_key_and_p04_four_step_resolution(monkeypatch):
         {**base_row, "sku": "SYN-P04-STEP3", "dept_group": "合成海外仓兜底组", "salesperson_raw": "测试新运营X"},
         # ④ 无匹配组别与 F01 销售员，但本人规范名属于已知核心主管 → 直接认作本人
         {**base_row, "sku": "SYN-P04-STEP4", "dept_group": "", "salesperson_raw": "测试主管甲(Shopee)"},
+        {**base_row, "sku": "SYN-P04-ENV", "dept_group": "", "salesperson_raw": "合成主管乙(Shopee)"},
     ]
     rows, _ = src_mod.build_p04_pallet_rows(
         active_raw,
@@ -574,7 +587,8 @@ def test_m7_normalize_salesperson_key_and_p04_four_step_resolution(monkeypatch):
     assert by_sku["SYN-P04-STEP2"]["biz_owner"] == "测试主管乙"
     assert by_sku["SYN-P04-STEP3"]["biz_owner"] == "合成兜底主管Z"
     assert by_sku["SYN-P04-STEP4"]["biz_owner"] == "测试主管甲"
-    assert all(not r["is_transition_dept"] for r in rows)
+    assert by_sku["SYN-P04-ENV"]["biz_owner"] == "合成主管乙"
+    assert [r["sku"] for r in rows if r["is_transition_dept"]] == ["SYN-P04-ENV"]
 
 
 def test_m7_o01_overseas_true_profit_and_jiti_rows_array_and_full_window_sp(tmp_path: Path):

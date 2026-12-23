@@ -1,13 +1,21 @@
 # 开发协作规范（面向开发者与 AI 辅助工具）
 
 > 技术架构、模块职责与核心业务口径见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+> 团队 Git 分支、本地调试与生产发布流程见 [docs/COLLABORATION.md](docs/COLLABORATION.md)。
 > 启动方式与环境变量见 [README.md](README.md) 与 [env.example](env.example)。
+
+## 0. 给所有 AI 助手与开发者的硬性防呆红线（动手前必读）
+
+1. **禁止直接在 `main` 分支开发或推送**：动手改任何文件前，必须先确认 `git branch --show-current`；如果在 `main`，先执行 `git pull origin main` 再切独立分支 `feat/<姓名简拼>-<主题>` 或 `fix/<姓名简拼>-<主题>`。**严禁 `git push origin main`、严禁 `git push --force`、严禁对已有提交执行 `git reset --hard`。**
+2. **禁止范围蔓延与乱建文档**：只改本次任务明确需要的文件；严禁顺手重构无关模块；未经明确要求，严禁新建 `TODO.md / PLAN.md / SUMMARY.md / CHANGELOG.md / *-v2.md` 等杂散文档。
+3. **禁止私自发版或越界改生产**：未合入 GitLab `main` 的本地代码绝不直接上传生产服务器；任何代码与脚本严禁回写上游只读目录，严禁触碰同机其他业务定时任务。
+4. **禁止真实数据与凭据入库**：测试夹具与示例一律用合成数据；绝不把 `.env*`、`*.db`、`backend/data/`、`seed-reference/`、真实员工姓名、真实订单号、密钥或个人私有仓库地址提交进 Git。
+5. **不跑过门禁禁止宣称完成**：提 Merge Request 前必须先通过 `scripts/gate.ps1 -Level quick`（关键改动或合并前必须通过 `-Level full`），并在汇报中列出实际执行的命令与退出结果。
 
 ## 1. 开发流程
 
-- `main` 分支始终保持可运行（`pytest` + `npm run build` 通过）。开始开发前先拉取最新 `main`。
+- `main` 分支受 GitLab 保护（禁止直推与强推），始终保持可运行（`pytest` + `npm run build` 通过）；所有改动通过功能分支 + Merge Request 合并，合并流程详看 [docs/COLLABORATION.md](docs/COLLABORATION.md)。
 - 建议小步提交；提交信息使用 `type(scope): 中文摘要`（如 `feat(pallet): 新增周转金额加权`）。
-- 保护分支上的改动通过功能分支 + Merge Request / Pull Request 合并；合并前需通过门禁。
 - 提交前用 `git status` 自检，禁止提交 `seed-reference/`、`backend/data/`、`.env*`、`*.db`、`node_modules/`、`frontend/dist/` 与日志缓存。
 
 ## 2. 数据与安全

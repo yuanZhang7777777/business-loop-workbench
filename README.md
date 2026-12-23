@@ -4,8 +4,9 @@
 
 ## 文档
 
+- [docs/COLLABORATION.md](docs/COLLABORATION.md)：小团队 Git 分支流、Merge Request 规范、本地真实数据沙盒调试与生产发布红线
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：系统架构、模块职责、数据模型、核心业务口径、API 概览、前端规范与门禁说明
-- [AGENTS.md](AGENTS.md)：开发协作规范与工程红线（开发者与 AI 辅助工具通用）
+- [AGENTS.md](AGENTS.md)：开发协作规范与工程红线（开发者与 AI 辅助工具通用，开工必读）
 - [env.example](env.example)：环境变量模板
 
 ## 技术栈
@@ -29,6 +30,9 @@ scripts/
   tools/          只读工具脚本
 docs/
   ARCHITECTURE.md 技术架构说明
+  COLLABORATION.md 团队协作、Git 分支与发布手册
+.gitlab/
+  merge_request_templates/ Merge Request 合并自检模板
 ```
 
 ## 本地快速开始（开箱即用）
@@ -77,7 +81,7 @@ npm run dev
 
 - 上游输入目录由 `backend/app/config.py` 中的环境变量指定，默认值只出现在该文件。
 - 清仓台账：`CLEARANCE_NODE_ID`、`CLEARANCE_SHEET_ID`、`DWS_BIN`；历史行动单链接映射：`ACTION_LEGACY_ENTRY_ID`、`ACTION_LEGACY_DOC_ID`、`ACTION_NODE_ID`；未配置时使用合成占位标识。
-- 过渡负责人：`HERMES_TRANSITION_OWNERS`；组别归属使用 `group1_shop_daily/department_owner_map.csv`。
+- 过渡负责人：`HERMES_TRANSITION_OWNERS`；组别归属优先读取 `group1_shop_daily/department_owner_map.csv`，缺失组别可通过 `HERMES_PLM_GROUP_OWNER_FALLBACK`（`组名=姓名` 或 JSON 映射）在生产环境按需补齐。
 - 钉钉默认 `DINGTALK_DRY_RUN=true`（沙盒不外发）。
 
 ## 接入真实数据（只读，可选）

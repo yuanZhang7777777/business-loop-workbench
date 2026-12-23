@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import gzip
 import json
+import os
 import re
 import sys
 from datetime import date
@@ -29,7 +30,7 @@ REL_LS_WORKBOOK = Path("output/sales_system_yange_sku/listing_stats/full/小货l
 
 PG_SUCCESS_STATUSES = frozenset({"ingested_rows", "verified"})
 CRITICAL_PIPELINE_KEYS = frozenset({"F01", "O01", "P04"})
-_PLM_GROUP_OWNER_FALLBACK: dict[str, str] = {}  # 在 department_owner_map.csv 中配置实际归属
+_PLM_GROUP_OWNER_FALLBACK: dict[str, str] = {}
 _DATE10_NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})$")
 _DATE10_JSON_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.json$")
 _DATE8_RE = re.compile(r"(20\d{6})")
@@ -229,6 +230,23 @@ def load_p04_raw(hermes_root: Path, *, prefer_calamine: bool = True, unknown_cou
     return active_rows, lookup, meta
 
 
+def _load_plm_group_owner_fallback() -> dict[str, str]:
+    raw = os.getenv("HERMES_PLM_GROUP_OWNER_FALLBACK", "").strip()
+    owners = _PLM_GROUP_OWNER_FALLBACK.copy()
+    if raw.startswith(("{", "[")):
+        try:
+            data = json.loads(raw)
+        except (ValueError, RecursionError):
+            return owners
+        pairs = data.items() if isinstance(data, dict) else ()
+    else:
+        pairs = (part.split("=") for part in re.split("[,，;；]", raw) if part.count("=") == 1)
+    for group, owner in pairs:
+        if group.strip() and isinstance(owner, str) and owner.strip():
+            owners[group.strip()] = owner.strip()
+    return owners
+
+
 def build_p04_pallet_rows(active_raw: Sequence[Mapping[str, Any]], *, dept_owner_map: Mapping[str, str], core_owners: set[str], jiti_sku_set: set[str], sku_country_30d: Mapping[tuple[str, str], Mapping[str, Any]], sp_primary_dept: Mapping[str, str]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """按 (子SKU, 国家, 销售员) 聚合 P04 行并补齐 F01 30 天维度。"""
     grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -251,7 +269,8 @@ def build_p04_pallet_rows(active_raw: Sequence[Mapping[str, Any]], *, dept_owner
 
     out_rows: list[dict[str, Any]] = []
     accrual_by_sp: dict[str, dict[str, Any]] = {}
-    known_owners = {v for v in dept_owner_map.values() if v} | set(core_owners) | set(_PLM_GROUP_OWNER_FALLBACK.values())
+    fallback = _load_plm_group_owner_fallback()
+    known_owners = {v for v in dept_owner_map.values() if v} | set(core_owners) | set(fallback.values())
     for _, r in sorted(grouped.items()):
         sku, country, sp_raw = r["sku"], r["country"], r["salesperson_raw"]
         f01_stat = sku_country_30d.get((sku, country)) or {}
@@ -272,9 +291,9 @@ def build_p04_pallet_rows(active_raw: Sequence[Mapping[str, Any]], *, dept_owner
             if cand_dept:
                 dept_name = cand_dept
                 biz_owner = dept_owner_map.get(cand_dept, "")
-        if not biz_owner and dept_group and dept_group in _PLM_GROUP_OWNER_FALLBACK:
+        if not biz_owner and dept_group and dept_group in fallback:
             dept_name = dept_name or dept_group
-            biz_owner = _PLM_GROUP_OWNER_FALLBACK[dept_group]
+            biz_owner = fallback[dept_group]
         if not biz_owner and sp_norm and sp_norm in known_owners:
             dept_name = dept_name or dept_group
             biz_owner = sp_norm
