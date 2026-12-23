@@ -357,7 +357,6 @@ export const AdminSettingsPage: React.FC<WorkbenchPageProps> = () => {
           <div>
             <Space size={4}>
               <Tag color={m.color} style={{ margin: 0 }}>{m.label}</Tag>
-              {r.must_change_password && <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>待首登改密</Tag>}
             </Space>
             <div style={{ fontSize: 11, color: 'var(--wb-text-3)', marginTop: 2 }}>
               {r.last_login_at ? `最近 ${formatBJ(r.last_login_at, 'short')}` : '尚未登录'}
@@ -385,7 +384,7 @@ export const AdminSettingsPage: React.FC<WorkbenchPageProps> = () => {
               编辑
             </Button>
             <Popconfirm
-              title={`重置「${r.display_name}」的密码？将生成一次性随机临时密码、解除登录锁定并强制下次登录改密。`}
+              title={`重置「${r.display_name}」的密码？将生成一次性随机临时密码、解除登录锁定并吊销旧会话。`}
               disabled={adminProtected}
               onConfirm={() => handleResetPassword(r)}
             >
@@ -444,7 +443,7 @@ export const AdminSettingsPage: React.FC<WorkbenchPageProps> = () => {
                     <Space direction="vertical" size={12} style={{ width: '100%' }}>
                       <Alert
                         type="info" showIcon style={{ fontSize: 12 }}
-                        message="临时密码请单独交给本人，首次登录必须修改。忘记密码或账号锁定时，可用「重置密码」生成随机临时密码。"
+                        message="临时密码请单独交给本人，登录后可在右上角修改。忘记密码或账号锁定时，可用「重置密码」生成随机临时密码。"
                       />
                       <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                         <Space size={8} wrap>

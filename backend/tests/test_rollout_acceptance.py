@@ -20,7 +20,7 @@ def rollout(tmp_path, monkeypatch):
         engine.dispose()
 
 
-def test_initial_password_gates_business_and_rotates_sessions(rollout):
+def test_initial_password_allows_business_and_rotates_sessions(rollout):
     from app.models import User
 
     sessions, client, ids = rollout
@@ -29,8 +29,8 @@ def test_initial_password_gates_business_and_rotates_sessions(rollout):
         db.commit()
     prior = _auth_headers(client, "syn_op1")
     assert client.get("/api/auth/me").json()["user"]["must_change_password"]
-    assert client.get("/api/portal/links").status_code == 403
-    assert client.post("/api/auth/mark-guide-seen").status_code == 403
+    assert client.get("/api/portal/links").status_code == 200
+    assert client.post("/api/auth/mark-guide-seen").status_code == 200
     with TestClient(client.app, base_url="https://testserver") as other:
         login = other.post("/api/auth/login?cookie_only=true", json={"login_name": "syn_op1", "password": SYNTH_PWD})
         assert login.status_code == 200

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import {
   CheckSquareOutlined,
   FolderOutlined,
+  KeyOutlined,
   LogoutOutlined,
   MenuOutlined,
   QuestionCircleOutlined,
@@ -27,6 +28,7 @@ interface AppLayoutProps {
   todoBadgeCount: number
   drawerOpen: boolean
   onToggleDrawer: () => void
+  onChangePassword: () => void
   onOpenGuide: () => void
   freshness: DataFreshnessInfo | null
   children: React.ReactNode
@@ -55,6 +57,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   todoBadgeCount,
   drawerOpen,
   onToggleDrawer,
+  onChangePassword,
   onOpenGuide,
   freshness,
   children,
@@ -314,6 +317,11 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         />
       )}
 
+      <Tooltip title="修改密码">
+        <Button size="small" type="text" aria-label="修改密码" icon={<KeyOutlined />} onClick={onChangePassword}>
+          <span className="wb-btn-label-lg">修改密码</span>
+        </Button>
+      </Tooltip>
       <Tooltip title="退出登录">
         <Button size="small" type="text" aria-label="退出登录" icon={<LogoutOutlined />} onClick={() => logout()} />
       </Tooltip>

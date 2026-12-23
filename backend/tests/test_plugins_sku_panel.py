@@ -443,3 +443,128 @@ def test_traversal_degradation_refresh_dispatch_and_u32(plugin_env, monkeypatch:
     st_mis = client.get("/api/plugins/sku-panel/status")
     assert st_mis.status_code == 200 and st_mis.json()["status"] == "missing" and str(tmp_path) not in st_mis.text
     assert client.get("/api/plugins/registry").json()["plugins"][0]["status"] == "missing"
+
+
+def test_optional_json_remaps_and_rebuilds_scoped_diagnosis(plugin_env):
+    client, root = plugin_env["client"], plugin_env["tmp_path"]
+    prefix = "/api/plugins/sku-panel/app/"
+    _login(client, "主管甲")
+    legacy = client.get(prefix + "data/meta.json").json()
+    assert "online" not in legacy["files"] and "diagnosis" not in legacy["files"]
+    assert client.get(prefix + "data/online.abc.json").status_code == 404
+    (root / "panel_assets" / "ai-diagnosis.js").write_text("/* synthetic */")
+    assert client.get(prefix + "ai-diagnosis.js").status_code == 200
+
+    meta = plugin_env["built"]["meta"]
+    data = root / "panel_data"
+    for kind in ("online", "diagnosis"):
+        name = f"{kind}.abc.json"
+        meta["files"].update({kind: "data/" + name, kind + "Hash": "abc"})
+        payload = {"schemaVersion": 1, "latestDay": meta["latestDay"], "rowCount": 6,
+                   "rows": {str(i): {"score": i, "sev": "warn", "action": f"act{i}", "tags": [f"tag{i}"]}
+                            for i in range(6)}}
+        if kind == "diagnosis":
+            payload.update(summary={"totalRows": 6}, narrative={"summary": "global-only"})
+        _write_with_gz(data / name, json.dumps(payload).encode())
+    _write_with_gz(data / "meta.json", json.dumps(meta).encode())
+
+    for role, indices in (("经理甲", list(range(6))), ("主管甲", [0, 1, 2, 4]), ("运营乙", [3]), ("运营丙", [])):
+        _login(client, role)
+        files = client.get(prefix + "data/meta.json").json()["files"]
+        for kind in ("online", "diagnosis"):
+            res = client.get(prefix + files[kind])
+            assert res.status_code == 200 and res.headers["content-type"].startswith("application/json")
+            body = res.json()
+            assert body["rowCount"] == len(indices)
+            assert {k: v["score"] for k, v in body["rows"].items()} == {str(j): v for j, v in enumerate(indices)}
+            if role == "经理甲":
+                assert res.content == (data / f"{kind}.abc.json").read_bytes()
+                continue
+            assert client.get(prefix + meta["files"][kind]).status_code == 404
+            if kind == "diagnosis":
+                assert "global-only" not in res.text
+                assert body["summary"]["totalRows"] == body["summary"]["warnCount"] == len(indices)
+                assert {x["tag"] for x in body["summary"]["topTags"]} == {f"tag{i}" for i in indices}
+                assert body["summary"]["topActions"] == [f"act{i}" for i in indices[:3]]
+
+
+def test_sparse_optional_json_uses_core_row_count_and_visible_values(plugin_env):
+    from app.models import User, UserAlias
+
+    client, root = plugin_env["client"], plugin_env["tmp_path"]
+    with plugin_env["Sess"]() as db:
+        op = db.scalar(select(User).where(User.login_name == "运营甲"))
+        db.add(UserAlias(user_id=op.id, alias="外部销售丁"))
+        db.commit()
+    data = root / "panel_data"
+    meta = plugin_env["built"]["meta"]
+    meta["onlineCoveredGroups"] = ["group1", "group8"]
+    base = {"schemaVersion": 1, "latestDay": meta["latestDay"], "rowCount": 6}
+    dates = {"group1": meta["latestDay"], "group8": meta["latestDay"]}
+    online = dict(base, sourceDates=dates, matchedRows=2,
+                  rows={str(i): {"cnt": 1, "shops": 1, "items": [{"id": f"listing-{i}"}]} for i in [3, 4]})
+    diagnosis = dict(base, mode="rule_engine", generatedAt=meta["generatedAt"],
+                     rows={str(i): {"sev": "critical", "score": 95, "tags": ["risk"],
+                                    "headline": "合成风险", "action": f"action-{i}"} for i in [3, 4]},
+                     summary={"totalRows": 6, "criticalCount": 2, "healthyCount": 4, "atRiskValueCny": 4200,
+                              "topTags": [{"tag": "risk", "label": "合成风险", "count": 2, "valueCny": 4200}]},
+                     narrative={"highlights": ["global-only"]})
+    for kind, doc in (("online", online), ("diagnosis", diagnosis)):
+        name = f"{kind}.sparse.json"
+        meta["files"].update({kind: "data/" + name, kind + "Hash": "sparse"})
+        _write_with_gz(data / name, json.dumps(doc).encode())
+    _write_with_gz(data / "meta.json", json.dumps(meta).encode())
+    prefix = "/api/plugins/sku-panel/app/"
+    for role, size, hit in (("经理甲", 6, None), ("主管甲", 4, "3"), ("运营甲", 3, "2"), ("运营丙", 0, None)):
+        _login(client, role)
+        scoped = client.get(prefix + "data/meta.json").json()
+        assert scoped["onlineCoveredGroups"] == meta["onlineCoveredGroups"]
+        listing, report = [client.get(prefix + scoped["files"][k]).json() for k in ("online", "diagnosis")]
+        assert listing["rowCount"] == report["rowCount"] == scoped["rowCount"] == size
+        assert listing["sourceDates"] == dates and listing["latestDay"] == report["latestDay"] == meta["latestDay"]
+        if role == "经理甲":
+            assert listing == online and report == diagnosis
+            continue
+        assert listing["matchedRows"] == int(bool(hit))
+        assert listing["rows"] == ({hit: online["rows"]["4"]} if hit else {})
+        assert report["rows"] == ({hit: diagnosis["rows"]["4"]} if hit else {})
+        assert report["summary"] == {
+            "totalRows": size, "criticalCount": int(bool(hit)), "warnCount": 0, "infoCount": 0,
+            "healthyCount": size - int(bool(hit)), "atRiskValueCny": 1000 if hit else 0,
+            "topTags": [{"tag": "risk", "label": "合成风险", "count": 1, "valueCny": 1000}] if hit else [],
+            "topActions": ["action-4"] if hit else [],
+        }
+        assert report["narrative"] == {
+            "title": f"{meta['latestDay']} 货盘每日 AI 诊断摘要",
+            "highlights": ["合成风险 1 行，涉及 ¥1,000.00"] if hit else ["当前可见范围未触发风险规则"],
+            "priorityFocus": "action-4" if hit else "继续跟踪库存与销量变化",
+        }
+
+
+def test_scoped_diagnosis_rounds_each_row_before_summing_and_preserves_tag_priority():
+    from app.services.sku_panel_plugin import _scoped_json
+
+    doc = {"latestDay": "2026-12-15", "summary": {"topTags": [
+        {"tag": "a", "label": "优先"}, {"tag": "b", "label": "次要"}]},
+        "rows": {"0": {"tags": ["b"], "sev": "info", "action": "建议一"},
+                 "2": {"tags": ["a", "b"], "sev": "warn", "action": "建议二"}}}
+    result = json.loads(_scoped_json("diagnosis", doc, [0, 2], [1.005, 999, 0.005]))
+    summary = result["summary"]
+    assert summary["atRiskValueCny"] == 1.02
+    assert summary["warnCount"] == summary["infoCount"] == 1
+    assert summary["topTags"] == [{"tag": "a", "label": "优先", "count": 1, "valueCny": 0.01},
+                                  {"tag": "b", "label": "次要", "count": 2, "valueCny": 1.02}]
+
+
+def test_scoped_diagnosis_prioritizes_critical_tag_over_repeated_warnings():
+    from app.services.sku_panel_plugin import _scoped_json
+
+    warning = {"tags": ["stockout_soon"], "sev": "warn", "action": "补货"}
+    critical = {"tags": ["no_online_high_stock"], "sev": "critical", "action": "补刊登"}
+    doc = {"latestDay": "2026-12-21", "summary": {}, "rows": {"0": warning, "1": warning, "3": critical}}
+    result = json.loads(_scoped_json("diagnosis", doc, [0, 1, 2, 3], [9000, 8000, 0, 1000]))
+    summary = result["summary"]
+    assert summary["healthyCount"] == 1
+    assert [t["tag"] for t in summary["topTags"]] == ["no_online_high_stock", "stockout_soon"]
+    assert summary["topActions"] == ["立即核查下架原因并补刊登", "确认在途补货时间，必要时控制销售节奏"]
+    assert result["narrative"]["priorityFocus"] == summary["topActions"][0]

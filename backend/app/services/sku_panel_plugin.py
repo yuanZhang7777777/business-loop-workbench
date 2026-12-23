@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import logging
 import re
 import threading
-from collections import OrderedDict
-from dataclasses import dataclass
+from collections import Counter, OrderedDict
+from dataclasses import dataclass, replace
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +35,7 @@ EMBED_URL = "/api/plugins/sku-panel/app/index.html"
 ALLOWED_ASSETS: dict[str, str] = {
     "index.html": "text/html; charset=utf-8",
     "styles.css": "text/css; charset=utf-8",
+    "ai-diagnosis.js": "application/javascript; charset=utf-8",
     "app.js": "application/javascript; charset=utf-8",
     "binary-loader.js": "application/javascript; charset=utf-8",
     "filter-engine.js": "application/javascript; charset=utf-8",
@@ -40,8 +43,9 @@ ALLOWED_ASSETS: dict[str, str] = {
     "xlsx-writer.js": "application/javascript; charset=utf-8",
 }
 
-DATA_BIN_PATH_RE = re.compile(r"^data/(core|trend|finance)\.([A-Za-z0-9_-]+)\.bin$")
-_SAFE_BIN_NAME_RE = re.compile(r"^(core|trend|finance)\.[A-Za-z0-9_-]+\.bin$")
+_FILE_PATTERN = r"(?:(?:core|trend|finance)\.[A-Za-z0-9_-]+\.bin|(?:online|diagnosis)\.[A-Za-z0-9_-]+\.json)\Z"
+DATA_BIN_PATH_RE = re.compile("^data/" + _FILE_PATTERN)
+_SAFE_BIN_NAME_RE = re.compile("^" + _FILE_PATTERN)
 _TRAILING_BRACKET_RE = re.compile(r"[（(][^）)]*[）)]$")
 
 
@@ -131,7 +135,7 @@ def _extract_bin_name(files_obj: dict[str, Any], kind: str) -> tuple[str, str]:
     if not rel:
         return "", ""
     name = Path(rel).name
-    if not _SAFE_BIN_NAME_RE.match(name):
+    if not _SAFE_BIN_NAME_RE.match(name) or not name.startswith(kind + "."):
         raise ValueError(f"Invalid {kind} binary filename in meta.json")
     if not h:
         parts = name.split(".")
@@ -176,6 +180,8 @@ def _load_base_meta(data_dir: Path) -> _BaseMetaSnapshot | None:
     core_name, core_hash = _extract_bin_name(files_obj, "core")
     trend_name, trend_hash = _extract_bin_name(files_obj, "trend")
     finance_name, finance_hash = _extract_bin_name(files_obj, "finance")
+    for kind in ("online", "diagnosis"):
+        _extract_bin_name(files_obj, kind)
     if not core_name or not core_hash:
         raise ValueError("meta.json 缺少 core 二进制声明")
 
@@ -187,10 +193,10 @@ def _load_base_meta(data_dir: Path) -> _BaseMetaSnapshot | None:
     with _CACHE_LOCK:
         prev = _META_CACHE.get(dir_key)
         _META_CACHE[dir_key] = snap
-        if prev is None or prev.core_hash != core_hash:
-            for k in [k for k in _PARSED_CACHE if k[0] == dir_key and k[1] != core_hash]:
+        if prev is not None:
+            for k in [k for k in _PARSED_CACHE if k[0] == dir_key]:
                 _PARSED_CACHE.pop(k, None)
-            for k in [k for k in _SLICE_CACHE if k[0] == dir_key and k[1] != core_hash]:
+            for k in [k for k in _SLICE_CACHE if k[0] == dir_key]:
                 _SLICE_CACHE.pop(k, None)
     return snap
 
@@ -258,11 +264,88 @@ def _compute_keep_indices(parsed: _ParsedBaseData, scope_level: str, allowed_nam
     return [i for i in range(row_count) if seller_col[i] < s_len and seller_hit[seller_col[i]]]
 
 
+# 与上游诊断规则 v1 保持一致。多标签行的 action 只能代表其中一个标签。
+_DIAGNOSIS_RULES = {
+    "no_online_high_stock": (95, "有库存无在线链接", "立即核查下架原因并补刊登"),
+    "deadstock_risk": (90, "高库龄滞销死库风险", "评估死库计提风险，安排促销或清仓"),
+    "margin_bleed": (85, "持续负毛利失血", "复核定价与履约费用，评估提价止损"),
+    "stockout_soon": (70, "热卖快断货", "确认在途补货时间，必要时控制销售节奏"),
+    "sales_drop": (65, "销量明显滑坡", "排查主图、价格和活动变化"),
+    "high_ad_ratio": (60, "营销费率过高", "排查低效广告计划，调整预算"),
+}
+
+
+def _scoped_json(kind: str, source: dict, keep: list[int], latest_values) -> bytes:
+    original = source["rows"]
+    rows = {str(new): original[str(old)] for new, old in enumerate(keep) if str(old) in original}
+    fields = ("schemaVersion", "latestDay", "sourceDates") if kind == "online" else (
+        "schemaVersion", "latestDay", "mode", "generatedAt"
+    )
+    result = {k: source[k] for k in fields if k in source}
+    result.update(rowCount=len(keep), rows=rows)
+    if kind == "online":
+        result["matchedRows"] = len(rows)
+    else:
+        severity = Counter(row["sev"] for row in rows.values())
+        counts, amounts = Counter(), Counter()
+        rules = _DIAGNOSIS_RULES.copy()
+        labels = {x["tag"]: x["label"] for x in source["summary"].get("topTags", [])}
+        priority = {tag: i for i, tag in enumerate(labels)}
+        risk = 0
+        for idx, row in rows.items():
+            value = latest_values[keep[int(idx)]]
+            cents = int((Decimal(str(max(0, value))) * 100).to_integral_value(rounding=ROUND_HALF_UP))
+            risk += cents
+            for tag in row["tags"]:
+                counts[tag] += 1
+                amounts[tag] += cents
+                if tag not in rules:
+                    # 新标签只取可见行的建议，沿用上游标签顺序。
+                    rank = priority.get(tag, len(priority) + len(counts))
+                    rules[tag] = (-rank, labels.get(tag, tag), row.get("action"))
+        ranked = sorted(counts, key=lambda tag: (-rules[tag][0], -amounts[tag]))
+        top = [{"tag": tag, "label": rules[tag][1], "count": counts[tag], "valueCny": amounts[tag] / 100}
+               for tag in ranked]
+        actions = list(dict.fromkeys(rules[tag][2] for tag in ranked if rules[tag][2]))[:3]
+        result["summary"] = {
+            "totalRows": len(keep), "healthyCount": len(keep) - len(rows),
+            **{f"{key}Count": severity[key] for key in ("critical", "warn", "info")},
+            "atRiskValueCny": risk / 100, "topTags": top, "topActions": actions,
+        }
+        result["narrative"] = {
+            "title": f"{source['latestDay']} 货盘每日 AI 诊断摘要",
+            "highlights": [f"{x['label']} {x['count']:,} 行，涉及 ¥{x['valueCny']:,.2f}" for x in top[:3]]
+                          or ["当前可见范围未触发风险规则"],
+            "priorityFocus": actions[0] if actions else "继续跟踪库存与销量变化",
+        }
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _attach_json(base: _BaseMetaSnapshot, bundle: ScopedScwpBundle, keep: list[int], parsed: _ParsedBaseData) -> ScopedScwpBundle:
+    parts = {}
+    files = bundle.meta["files"]
+    for kind in ("online", "diagnosis"):
+        name, _ = _extract_bin_name(base.meta["files"], kind)
+        if not name:
+            continue
+        source = json.loads(_read_raw_binary(base.data_dir, name))
+        if source["rowCount"] != parsed.core_parsed["header"]["rowCount"] or source["latestDay"] != base.meta["latestDay"]:
+            raise ValueError("附加分片与货盘行索引不匹配")
+        raw = _scoped_json(kind, source, keep, parsed.core_parsed["sections"]["latestVal"])
+        digest = hashlib.sha256(raw).hexdigest()[:12]
+        files[kind], files[kind + "Hash"] = f"data/{kind}.{digest}.json", digest
+        parts[kind] = (raw, gzip.compress(raw, compresslevel=6, mtime=0))
+    if not parts:
+        return bundle
+    meta = json.dumps(bundle.meta, ensure_ascii=False, separators=(",", ":")).encode()
+    return replace(bundle, meta_raw=meta, meta_gz=gzip.compress(meta, mtime=0), json_parts=parts)
+
+
 def _get_or_build_scoped_bundle(
     db: Session, scope: DataScope, base: _BaseMetaSnapshot, cfg: Settings
 ) -> ScopedScwpBundle:
     allowed_names = _collect_allowed_names(db, scope)
-    cache_key = (str(base.data_dir.resolve()), base.core_hash, scope.level, tuple(sorted(allowed_names)))
+    cache_key = (str(base.data_dir.resolve()), base.core_hash, f"{base.mtime_ns}:{scope.level}", tuple(sorted(allowed_names)))
     max_entries = max(1, cfg.sku_panel_slice_cache_max)
 
     with _CACHE_LOCK:
@@ -274,6 +357,7 @@ def _get_or_build_scoped_bundle(
     parsed = _load_parsed_base(base)
     keep_indices = _compute_keep_indices(parsed, scope.level, allowed_names)
     bundle = slice_scwp_dataset(base.meta, parsed.core_parsed, parsed.trend_parsed, parsed.fin_parsed, keep_indices)
+    bundle = _attach_json(base, bundle, keep_indices, parsed)
     with _CACHE_LOCK:
         _SLICE_CACHE[cache_key] = bundle
         _SLICE_CACHE.move_to_end(cache_key)
@@ -409,12 +493,8 @@ def serve_sku_panel_data(
                 raise HTTPException(status_code=404, detail="meta.json 缺失") from exc
             return raw, "application/json; charset=utf-8", is_gz, "private, no-cache"
 
-        kind, req_hash = bin_match.group(1), bin_match.group(2)
-        expected_name, expected_hash = {
-            "core": (base.core_name, base.core_hash),
-            "trend": (base.trend_name, base.trend_hash),
-            "finance": (base.finance_name, base.finance_hash),
-        }[kind]
+        kind, req_hash = asset_path[5:].split(".")[:2]
+        expected_name, expected_hash = _extract_bin_name(base.meta["files"], kind)
         target = _safe_disk_file(base.data_dir, expected_name) if (expected_name and req_hash == expected_hash) else None
         if target is None:
             raise HTTPException(status_code=404, detail="请求的货盘数据分片不存在或已更新")
@@ -422,6 +502,8 @@ def serve_sku_panel_data(
             raw, is_gz = _read_disk_bytes(target, accept_gzip=accept_gzip)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail="货盘数据分片缺失") from exc
+        if asset_path.endswith(".json"):
+            return raw, "application/json; charset=utf-8", is_gz, "private, no-store"
         return raw, "application/octet-stream", is_gz, "private, max-age=300"
 
     try:
@@ -433,7 +515,12 @@ def serve_sku_panel_data(
     if is_meta:
         return (scoped.meta_gz if accept_gzip else scoped.meta_raw), "application/json; charset=utf-8", accept_gzip, "private, no-cache"
 
-    kind, req_hash = bin_match.group(1), bin_match.group(2)
+    kind, req_hash = asset_path[5:].split(".")[:2]
+    if asset_path.endswith(".json"):
+        if scoped.meta["files"].get(kind) != asset_path:
+            raise HTTPException(status_code=404, detail="请求的数据分片不存在或已更新")
+        raw, gz = scoped.json_parts[kind]
+        return (gz if accept_gzip else raw), "application/json; charset=utf-8", accept_gzip, "private, no-store"
     expected_hash, raw_bytes, gz_bytes = {
         "core": (scoped.core_hash, scoped.core_raw, scoped.core_gz),
         "trend": (scoped.trend_hash, scoped.trend_raw, scoped.trend_gz),

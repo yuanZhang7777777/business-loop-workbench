@@ -100,8 +100,8 @@ export const LoginPage: React.FC = () => {
           </Typography.Title>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {devQuickLogin
-              ? 'v1.0 · 独立工作台账号登录（首次登录将提示设置个人密码）'
-              : '账号为本人中文姓名；初始密码为姓名拼音首字母小写 + 123456（如张三：zs123456），首次登录后需修改为个人密码。'}
+              ? 'v1.0 · 独立工作台账号登录（登录后可在右上角修改密码）'
+              : '账号为本人中文姓名；初始密码为姓名拼音首字母小写 + 123456（如张三：zs123456），登录后可在右上角随时修改个人密码。'}
           </Typography.Text>
         </div>
 

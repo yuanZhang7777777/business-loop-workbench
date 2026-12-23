@@ -149,14 +149,18 @@ export const PanelTrendPluginPage: React.FC<WorkbenchPageProps> = ({ onTaskCreat
         payload.warehouse ? `主仓：${payload.warehouse}` : '',
       ].filter(Boolean)
 
+      const advice = typeof payload.note === 'string' ? payload.note.trim().slice(0, 400) : ''
+      const taskTitle = typeof payload.taskTitle === 'string' ? payload.taskTitle.trim().slice(0, 180) : ''
+      const context = noteParts.length ? `全量货盘极速趋势（${noteParts.join(' · ')}）` : '来自全量货盘极速趋势'
+      const prefix = `[${bizGroup || '全量货盘'}] ${payload.sku} (${countryLabel})`
       setDispatchTargets([
         {
           assignee_name: assignee,
-          title: `[${bizGroup || '全量货盘'}] ${payload.sku} (${countryLabel}) ${loc || '货盘'} 趋势整改`,
+          title: taskTitle ? `${prefix} ${taskTitle}`.slice(0, 240) : `${prefix} ${loc || '货盘'} 趋势整改`,
           source_category: sourceCategory,
           sku: payload.sku,
           country: countryCode,
-          note: noteParts.length ? `全量货盘极速趋势（${noteParts.join(' · ')}）` : '来自全量货盘极速趋势',
+          note: advice ? `${context}；${advice}` : context,
           baseline_metric_label: '30日死库前利润率 / 在库周转 / 货值',
           baseline_metric_value: `${marginStr} / ${turnoverStr} / ${valStr}`,
           ref_key: buildSafeRefKey(`sku_panel:${dayStr}:${bizGroup || 'all'}:${payload.sku}:${countryCode || 'ALL'}`),

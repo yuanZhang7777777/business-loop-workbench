@@ -125,6 +125,9 @@ export interface WorkItemEventInfo {
 export interface FloatingTodoItem {
   id: number
   item_type: string
+  is_daily_routine: boolean
+  can_quick_done: boolean
+  can_undo: boolean
   source_category: string
   source_category_label?: string
   country: string
@@ -171,6 +174,7 @@ export interface ExtensionItemInfo {
 }
 
 export interface FloatingTodoSummary {
+  today_progress: { completed_today: number; remaining_today: number; total_today: number }
   open_task_count: number
   my_todo_count: number
   to_verify_count: number

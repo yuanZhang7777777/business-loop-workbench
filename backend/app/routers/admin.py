@@ -228,7 +228,7 @@ def update_user_supervisor(
 
 @router.post("/org/users/{user_id}/reset-password")
 def admin_reset_password(user_id: int, actor: User = Depends(require_manager_or_admin), db: Session = Depends(get_db)):
-    """管理员一键重置员工密码：生成一次性 10 位随机临时密码、强制首登改密、吊销旧会话并解锁。"""
+    """管理员一键重置员工密码：生成一次性 10 位随机临时密码、吊销旧会话并解锁。"""
     target = db.get(User, user_id)
     if not target or target.employment_status != "active":
         raise HTTPException(status_code=404, detail="目标在职员工不存在")
@@ -236,7 +236,7 @@ def admin_reset_password(user_id: int, actor: User = Depends(require_manager_or_
 
     temp_pwd = generate_temp_password(10)
     target.password_hash = hash_password(temp_pwd)
-    target.must_change_password = True
+    target.must_change_password = False
     db.execute(delete(SessionToken).where(SessionToken.user_id == target.id))
     db.execute(delete(LoginAttempt).where(LoginAttempt.login_name == target.login_name, LoginAttempt.success.is_(False)))
     write_audit(db, actor, "org_reset_password", "user", target.id, {"login_name": target.login_name})
@@ -263,7 +263,7 @@ def export_active_accounts(db: Session = Depends(get_db)):
     buf = io.StringIO()
     buf.write("\ufeff")
     writer = csv.writer(buf)
-    writer.writerow(["姓名", "登录账号", "系统角色", "部门", "直属主管", "名下店铺数(核对用)", "首次登录改密状态", "最近登录时间(UTC)"])
+    writer.writerow(["姓名", "登录账号", "系统角色", "部门", "直属主管", "名下店铺数(核对用)", "密码修改方式", "最近登录时间(UTC)"])
     for u in users:
         writer.writerow([
             u.display_name,
@@ -272,7 +272,7 @@ def export_active_accounts(db: Session = Depends(get_db)):
             dept_map.get(u.department_id, "") if u.department_id else "",
             user_map.get(u.supervisor_id, "未指定") if u.supervisor_id else "无/管理层",
             shop_cnt_map.get(u.display_name, 0),
-            "待首次改密" if u.must_change_password else "已改密",
+            "右上角自助修改",
             iso_utc(u.last_login_at) or "尚未登录",
         ])
     buf.seek(0)

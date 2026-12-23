@@ -43,6 +43,7 @@ from .hermes_sync_mappers import (
 )
 from .effect_recheck import recheck_pending_work_items
 from .response_cache import bump_data_version
+from .routine_todos import refresh_routine_todos
 
 WAREHOUSE_SYNC_SETTING_KEY = "warehouse_sync_status"
 
@@ -521,6 +522,7 @@ def import_bundle(
             )
             db.commit()
             bump_data_version()
+            refresh_routine_todos(db, force=True)
             effect_recheck: dict[str, Any] = {}
             try:
                 effect_recheck = recheck_pending_work_items(db)

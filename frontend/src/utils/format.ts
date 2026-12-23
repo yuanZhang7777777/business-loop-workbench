@@ -77,6 +77,8 @@ export const EFFECT_STATUS_META: Record<string, { label: string; color: string }
 }
 
 export const EVENT_ACTION_CN: Record<string, { label: string; color: string }> = {
+  quick_done: { label: '一键已办', color: 'green' },
+  undone: { label: '撤销勾选', color: 'orange' },
   created: { label: '发起流转', color: 'blue' },
   started: { label: '开始处理', color: 'cyan' },
   submitted: { label: '提交验收', color: 'purple' },
