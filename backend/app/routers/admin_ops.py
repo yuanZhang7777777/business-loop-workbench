@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from ..audit import write_audit
 from ..database import get_db
 from ..services.task_closure import pending_extension_clause
+from ..services.user_offboarding import validate_supervisor
 from ..models import (
     Department,
     ExtensionRequest,
@@ -225,9 +226,7 @@ def create_org_user(
             raise HTTPException(status_code=400, detail="目标部门不存在")
 
     if payload.supervisor_id is not None:
-        sup = db.get(User, payload.supervisor_id)
-        if sup is None or sup.employment_status != "active":
-            raise HTTPException(status_code=400, detail="目标直属主管不存在或已离职")
+        validate_supervisor(db, payload.supervisor_id)
 
     temp_pwd = generate_initial_password(display_name, payload.password_mode)
     position_title = payload.position_title.strip() or DEFAULT_POSITION_BY_ROLE[payload.role]
@@ -418,9 +417,7 @@ def update_org_user(
         if payload.supervisor_id == target.id:
             raise HTTPException(status_code=400, detail="不能将员工设为自己的直属主管")
         if payload.supervisor_id is not None:
-            sup = db.get(User, payload.supervisor_id)
-            if sup is None or sup.employment_status != "active":
-                raise HTTPException(status_code=400, detail="目标直属主管不存在或已离职")
+            validate_supervisor(db, payload.supervisor_id, target.id)
 
     clean_dd: str | None = None
     if "dingtalk_userid" in fields:

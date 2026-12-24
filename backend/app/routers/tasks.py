@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -25,10 +26,10 @@ from ..scope import DataScope, resolve_data_scope
 from ..security import get_current_user, is_manager_or_admin, is_supervisor_plus, require_supervisor_plus
 from ..services.effect_evidence import has_verified_effect, task_metrics
 from ..services.response_cache import CLOSED_WORK_ITEM_STATUSES
-from ..services.routine_todos import refresh_routine_todos
+from ..services.routine_todos import accepted_versions, refresh_routine_todos, routine_day
 from ..services.task_actions import action_flags, batch_action, can_verify, single_action, today_progress
 from ..services.task_closure import lock_work_item
-from ..services.floating_summary import floating_extensions, floating_items
+from ..services.floating_summary import can_decide, floating_extensions, floating_items
 from ..time_utils import bj_deadline_end_of_day, bj_today
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
@@ -243,26 +244,14 @@ def _compute_allowed_actions(w: WorkItem, user: User | None, has_pending_ext: bo
 
 
 def _load_events_map(db: Session, item_ids: list[int]) -> dict[int, list[dict]]:
-    if not item_ids:
-        return {}
-    rows = list(
-        db.scalars(
-            select(WorkItemEvent)
-            .where(WorkItemEvent.work_item_id.in_(item_ids))
-            .order_by(WorkItemEvent.created_at.asc(), WorkItemEvent.id.asc())
-        )
-    )
+    query = select(WorkItemEvent).order_by(WorkItemEvent.created_at, WorkItemEvent.id)
     out: dict[int, list[dict]] = {}
-    for r in rows:
-        out.setdefault(r.work_item_id, []).append(
-            {
-                "id": r.id,
-                "actor_name": r.actor_name, "_actor": r.actor_id,
-                "action": r.action,
-                "note": r.note,
-                "created_at": iso_utc(r.created_at),
-            }
-        )
+    for start in range(0, len(item_ids), 900):
+        for r in db.scalars(query.where(WorkItemEvent.work_item_id.in_(item_ids[start:start + 900]))):
+            out.setdefault(r.work_item_id, []).append({
+                "id": r.id, "actor_name": r.actor_name, "_actor": r.actor_id,
+                "action": r.action, "note": r.note, "created_at": iso_utc(r.created_at),
+            })
     return out
 
 
@@ -273,6 +262,7 @@ def _serialize_item(
     current_user: User | None = None,
     events_map: dict[int, list[dict]] | None = None,
     pending_ext_ids: set[int] | None = None,
+    routine_versions: dict | None = None,
 ) -> dict:
     assignee = user_map.get(w.assignee_id) if w.assignee_id else None
     sup = user_map.get(w.supervisor_id) if w.supervisor_id else None
@@ -285,6 +275,11 @@ def _serialize_item(
     creator = next((e["_actor"] for e in evts if e["action"] == "created"), None)
     flags = action_flags(w, current_user, metrics, creator)
     metrics.pop("_quick_done", None)
+    metrics.pop("_scope_names", None)
+    if flags["is_daily_routine"]:
+        metrics["routine_date"] = routine_day(w)
+        if routine_versions and metrics["routine_date"] < routine_versions.get(w.source_category, [""])[0]:
+            flags["can_undo"] = False
     latest_submit_note = ""
     for ev in reversed(evts):
         if ev["action"] == "undone":
@@ -303,7 +298,7 @@ def _serialize_item(
         "platform": w.platform,
         "shop_name": w.shop_name,
         "sku": w.sku,
-        "title": w.title,
+        "title": w.title.removeprefix("今日") if flags["is_daily_routine"] else w.title,
         "assignee_id": w.assignee_id,
         "assignee_name": assignee_name,
         "supervisor_id": w.supervisor_id,
@@ -333,12 +328,6 @@ def _serialize_item(
 def _serialize_extension(ex: ExtensionRequest, wi_map: dict[int, WorkItem], user_map: dict[int, User], current_user: User) -> dict:
     wi = wi_map.get(ex.work_item_id)
     status = "expired" if ex.status == "pending" and (not wi or wi.status in CLOSED_WORK_ITEM_STATUSES) else ex.status
-    can_decide = (
-        status == "pending"
-        and is_supervisor_plus(current_user)
-        and ex.applicant_id != current_user.id
-        and (is_manager_or_admin(current_user) or ex.approver_id == current_user.id)
-    )
     return {
         "id": ex.id,
         "work_item_id": ex.work_item_id,
@@ -352,7 +341,7 @@ def _serialize_extension(ex: ExtensionRequest, wi_map: dict[int, WorkItem], user
         "reason": ex.reason,
         "status": status,
         "decision_note": ex.decision_note,
-        "can_decide": can_decide,
+        "can_decide": status == "pending" and can_decide(ex, current_user),
         "created_at": iso_utc(ex.created_at),
         "decided_at": iso_utc(ex.decided_at),
     }
@@ -388,7 +377,7 @@ def _scoped_items(rows: list[WorkItem], scope: DataScope) -> list[WorkItem]:
         if scope.user_ids is None
         or w.assignee_id in scope.user_ids
         or w.supervisor_id in scope.user_ids
-        or w.original_assignee_name in (scope.display_names or set())
+        or (w.assignee_id is None and w.original_assignee_name in (scope.display_names or set()))
     ]
 
 
@@ -420,7 +409,7 @@ def get_floating_todo_summary(
         "pending_extension_count": ext_count,
         "overdue_count": overdue,
         "total_badge_count": todo + verify + ext_count if is_supervisor_plus(user) else todo,
-        "truncated": total > cap,
+        "truncated": total > cap or ext_count > len(extensions),
         "my_todo_tasks": mine[:cap],
         "to_verify_tasks": reviews[:cap],
         "pending_extensions": [_serialize_extension(ex, wi_map, user_map, user) for ex in extensions],
@@ -438,6 +427,7 @@ def list_task_items(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    refresh_routine_todos(db)
     scope = resolve_data_scope(db, user)
     now = utcnow()
     user_map = {u.id: u for u in db.scalars(select(User))}
@@ -472,6 +462,9 @@ def list_task_items(
         extensions.append(_serialize_extension(ex, wi_map, user_map, user))
 
     events_map = _load_events_map(db, [w.id for w in filtered])
+    versions = accepted_versions(db) if any(
+        w.item_type == "daily_routine" and w.status == "verified" and w.assignee_id == user.id for w in filtered
+    ) else None
     open_cnt = sum(1 for w in scoped if w.status not in {"verified", "failed_archived"})
     overdue_cnt = sum(1 for w in scoped if w.deadline_at and w.deadline_at < now and w.status not in {"verified", "failed_archived"})
     submitted_cnt = sum(1 for w in scoped if w.status == "submitted")
@@ -490,7 +483,7 @@ def list_task_items(
             "pending_extensions": pending_ext_cnt,
         },
         "items": [
-            _serialize_item(w, user_map, now, current_user=user, events_map=events_map, pending_ext_ids=pending_ext_ids)
+            _serialize_item(w, user_map, now, user, events_map, pending_ext_ids, versions)
             for w in filtered
         ],
         "extensions": extensions,
@@ -565,7 +558,7 @@ def get_flow_review_stats(
 
 
 class QuickCreateTaskRequest(BaseModel):
-    title: str = Field(..., min_length=2, max_length=240)
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=240)]
     assignee_name: str = Field("", max_length=80)
     source_category: str = Field("manual", pattern=TASK_SOURCE_CATEGORY_PATTERN)
     shop_name: str = ""
@@ -574,7 +567,7 @@ class QuickCreateTaskRequest(BaseModel):
     platform: str = ""
     baseline_metric_label: str = ""
     baseline_metric_value: str = ""
-    deadline_days: int = Field(2, ge=1, le=30)
+    deadline_days: int = Field(1, ge=1, le=30)
     note: str = ""
 
 
@@ -678,7 +671,7 @@ def quick_create_task(
 
 class PasteSplitRequest(BaseModel):
     raw_text: str = Field(..., min_length=2)
-    deadline_days: int = Field(2, ge=1, le=14)
+    deadline_days: int = Field(1, ge=1, le=14)
 
 
 @router.post("/paste-split")
@@ -709,7 +702,7 @@ def paste_split_tasks(
     for idx, line in enumerate(lines, start=1):
         sep = "\t" if "\t" in line else ","
         cols = [c.strip() for c in line.split(sep, 3)]
-        if idx == 1 and any(h in cols[0] for h in ("责任人", "运营", "姓名")):
+        if idx == 1 and cols[0] in ("责任人", "运营", "姓名", "运营姓名"):
             continue
         owner_raw = cols[0] if len(cols) >= 1 else ""
         shop = cols[1] if len(cols) >= 2 else ""
@@ -812,7 +805,7 @@ def batch_update(payload: BatchActionRequest, user: User = Depends(get_current_u
 class CreateExtensionRequest(BaseModel):
     work_item_id: int
     extra_days: int = Field(2, ge=1, le=14)
-    reason: str = Field(..., min_length=3, max_length=255)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=255)]
 
 
 @router.post("/extensions")
@@ -921,12 +914,8 @@ def decide_extension(
     ext = db.get(ExtensionRequest, ext_id, populate_existing=True)
     if not ext or ext.status != "pending":
         raise HTTPException(status_code=404, detail="待审批延期申请不存在或已处理")
-    if ext.applicant_id == user.id:
-        raise HTTPException(status_code=403, detail="不能审批本人提交的延期申请")
-
-    scope = resolve_data_scope(db, user)
-    if scope.user_ids is not None and ext.applicant_id not in scope.user_ids and ext.approver_id != user.id:
-        raise HTTPException(status_code=403, detail="无权审批本团队外延期申请")
+    if not can_decide(ext, user):
+        raise HTTPException(403, "不能审批本人提交的延期申请" if ext.applicant_id == user.id else "仅指定审批人或管理层可审批")
     if not wi or wi.status in CLOSED_WORK_ITEM_STATUSES:
         raise HTTPException(status_code=409, detail="待办已完结，延期申请已失效")
 

@@ -16,6 +16,7 @@ from ..database import build_engine
 from ..models import NotificationLog, SystemSetting, User, WorkItem, utcnow
 from ..notifications import DAILY_DIGEST_TITLE_PREFIX, SYNC_ALERT_TITLE_PREFIX
 from ..time_utils import BJ_TZ, bj_today
+from .routine_todos import routine_day, sync_daily_routine_todos
 
 if TYPE_CHECKING:
     from .dingtalk_dispatcher import DingTalkClient
@@ -71,6 +72,8 @@ def enqueue_daily_digest(
                 or today_str in policy.get("holidays", [])):
             return {**summary, "skipped_non_workday": True}
 
+    # 汇总不使用浮窗的短时缓存。同步失败时停止入队，避免发出旧日重复催办。
+    sync_daily_routine_todos(db)
     day_start_utc = datetime.combine(today_bj, dt_time(0, 0, 0), tzinfo=BJ_TZ).astimezone(timezone.utc).replace(tzinfo=None)
     day_end_utc = day_start_utc + timedelta(days=1)
     now_utc = utcnow()
@@ -86,9 +89,17 @@ def enqueue_daily_digest(
         )
     )
     items_by_uid: dict[int, list[WorkItem]] = {}
+    # 源不可用时不改卡片，历史叠加的同类自动卡也只催最新业务日。
+    latest_daily = {}
     for wi in open_items:
-        if wi.assignee_id is not None:
+        if wi.item_type == "daily_routine" and (day := routine_day(wi)):
+            key = (wi.assignee_id, wi.source_category)
+            if key not in latest_daily or day > latest_daily[key][0]:
+                latest_daily[key] = (day, wi)
+        else:
             items_by_uid.setdefault(wi.assignee_id, []).append(wi)
+    for _, wi in latest_daily.values():
+        items_by_uid.setdefault(wi.assignee_id, []).append(wi)
 
     if not items_by_uid:
         return summary
@@ -134,10 +145,17 @@ def enqueue_daily_digest(
             f"{user.display_name} 你好，截至 {today_str} 你共有 {len(user_items)} 项未闭环工作台待办"
             f"（超期 {overdue_cnt} 项 / 退回重改 {returned_cnt} 项）：",
         ]
-        for wi in user_items[:5]:
-            lines.append(f"- [{wi.status}] {wi.title[:60]}  直达：#/tasks/{wi.id}")
-        if len(user_items) > 5:
-            lines.append(f"其余 {len(user_items) - 5} 项请进入工作台待办列表查看：#/tasks")
+        for daily, label in ((False, "正式整改"), (True, "每日自动")):
+            group = [w for w in user_items if (w.item_type == "daily_routine") == daily]
+            if not group:
+                continue
+            lines.append(f"{label}（{len(group)} 项）")
+            for wi in group[:5]:
+                stamp = f"数据 {routine_day(wi) or '日期未知'} " if daily else ""
+                title = wi.title.removeprefix("今日") if daily else wi.title
+                lines.append(f"- [{wi.status}] {stamp}{title[:60]}  直达：#/tasks/{wi.id}")
+            if len(group) > 5:
+                lines.append(f"其余 {len(group) - 5} 项请进入工作台待办列表查看：#/tasks")
 
         db.add(
             NotificationLog(

@@ -38,7 +38,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({
   useEffect(() => {
     if (!open) return
     form.setFieldsValue({
-      deadline_days: 2,
+      deadline_days: 1,
       extra_note: '',
       assignee_name: isSingle ? targets[0]?.assignee_name || '' : '',
     })
@@ -77,7 +77,8 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({
         ref_key: t.ref_key || '',
         data_page: t.data_page || sourceTab,
         highlight_key: t.highlight_key || '',
-        extra: t.extra || undefined,
+        extra: t.sku_record_id != null || t.loss_order_id != null
+          ? { ...t.extra, record_owner: t.assignee_name } : t.extra,
       }
     })
 
@@ -92,7 +93,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({
         method: 'POST',
         body: {
           source_tab: sourceTab,
-          deadline_days: vals.deadline_days || 2,
+          deadline_days: vals.deadline_days ?? 1,
           targets: payloadTargets,
         },
       })
@@ -219,7 +220,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({
         <Form.Item
           name="deadline_days"
           label="要求完成时限（北京时间目标日 23:59 截止）"
-          rules={[{ required: true, message: '请填写天数' }]}
+          rules={[{ required: true, type: 'integer', min: 1, max: 14, message: '请输入 1–14 的整数天数' }]}
         >
           <InputNumber min={1} max={14} addonAfter="天内" style={{ width: 160 }} />
         </Form.Item>

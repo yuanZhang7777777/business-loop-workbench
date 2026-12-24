@@ -13,16 +13,16 @@ from ..config import load_settings
 from ..erp_matcher import resolve_erp_owner
 from ..models import User, WorkBatch, WorkItem, WorkItemEvent, utcnow
 from ..time_utils import bj_today
-from .effect_evidence import task_metrics
+from .effect_evidence import task_metrics, valid_day
 from .hermes_automation_hub import get_shipped_loss_snapshot, select_shipped_date
 from .real_data_ingestor import _parse_bj_datetime, get_big_goods_exec_snapshot, get_unshipped_snapshot, select_unshipped_shift
 from .response_cache import CLOSED_WORK_ITEM_STATUSES, bump_data_version
 from .task_closure import begin_sqlite_write, release_closed_task
 
 _CARDS = {
-    "reprice_failed": ("今日调价失败需人工处理", "条", "pallet.repricing", "open"),
-    "unshipped_loss": ("今日未发货异常需跟进", "项", "loss.unshipped", "pending"),
-    "loss_order": ("今日已发货亏损需人工改价", "条", "loss.shipped", "failed"),
+    "reprice_failed": ("调价失败需人工处理", "条", "pallet.repricing", "open"),
+    "unshipped_loss": ("未发货异常需跟进", "项", "loss.unshipped", "pending"),
+    "loss_order": ("已发货亏损需人工改价", "条", "loss.shipped", "failed"),
 }
 _last_check = WeakKeyDictionary()
 _lock = threading.Lock()
@@ -72,7 +72,7 @@ def _version(snap, data):
     return [day.date().isoformat(), generated.isoformat() if generated else ""]
 
 
-def _aggregate(db, active, rows, extra, resolved):
+def _aggregate(db, active, inactive_ids, rows, extra, resolved):
     anchors = {}
     counts = Counter()
     unmatched = False
@@ -90,7 +90,7 @@ def _aggregate(db, active, rows, extra, resolved):
                     break
         if not owner:
             # 明确指向离职账号的行不影响其他在职责任人的清零判断。
-            unmatched |= not bool(row.get("owner_user_id"))
+            unmatched |= row.get("owner_user_id") not in inactive_ids
             continue
         key = owner.id
         counts[key] += 1
@@ -101,52 +101,71 @@ def _aggregate(db, active, rows, extra, resolved):
     return counts, anchors, unmatched
 
 
-def _archive(db, wi):
+def routine_day(wi):
+    day = task_metrics(wi).get("routine_date")
+    if valid_day(day):
+        return day
+    key = (wi.business_key or "").split(":")
+    return key[1] if len(key) >= 3 and key[0] == "auto_routine" and valid_day(key[1]) else ""
+
+
+def archive_routine(db, wi, reason):
     wi.status = "failed_archived"
     wi.resolved_at = utcnow()
-    wi.note = "最新快照异常已清零自动完结"
+    wi.note = reason
     release_closed_task(db, wi.id)
     db.add(WorkItemEvent(work_item_id=wi.id, action="failed_archived", actor_name="系统", note=wi.note))
 
 
-def sync_daily_routine_todos(db: Session) -> int:
-    active = None
-    resolved, sources = {}, {}
-    for category, snap, data, rows, extra in _sources():
-        version = _version(snap, data)
-        if version:
-            if active is None:
-                active = {u.id: u for u in db.execute(select(
-                    User.id, User.display_name, User.supervisor_id
-                ).where(User.employment_status == "active"))}
-            sources[category] = (version, *_aggregate(db, active, rows, extra, resolved))
-    if not sources:
-        return 0
-
-    # business_key 无唯一索引。空快照也要与并发建单串行，归档与用户勾选共用任务行锁。
+def lock_routines(db):
+    # 撤销与滚存按相同顺序加锁，防止滚存扫描后并发撤销旧日已办卡。
     if db.get_bind().dialect.name == "sqlite":
         begin_sqlite_write(db)
     else:
         db.scalar(select(User.id).order_by(User.id).limit(1).with_for_update())
+
+
+def accepted_versions(db, batches=None):
+    if batches is None:
+        batches = list(db.scalars(select(WorkBatch).where(WorkBatch.module_type == "daily_routine")))
+    versions = {}
+    for batch in batches:
+        for category, version in json.loads(batch.summary_json).get("source_versions", {}).items():
+            versions[category] = max(versions.get(category, []), version)
+    if not batches or any("source_versions" not in b.summary_json for b in batches):
+        for row in db.execute(select(WorkItem.source_category, WorkItem.metrics_json, WorkItem.business_key)
+                              .where(WorkItem.item_type == "daily_routine")):
+            if day := routine_day(row):
+                versions[row.source_category] = max(versions.get(row.source_category, []), [day, ""])
+    return versions
+
+
+def sync_daily_routine_todos(db: Session) -> int:
+    sources = {}
+    for category, snap, data, rows, extra in _sources():
+        version = _version(snap, data)
+        if version:
+            sources[category] = (version, rows, extra)
+    if not sources:
+        return 0
+
+    # business_key 无唯一索引。空快照也要与并发建单串行，归档与用户勾选共用任务行锁。
+    lock_routines(db)
+    users = db.execute(select(User.id, User.display_name, User.supervisor_id, User.employment_status)).all()
+    active = {u.id: u for u in users if u.employment_status == "active"}
+    inactive_ids = {u.id for u in users if u.id not in active}
+    resolved = {}
     batches = {b.batch_date: b for b in db.scalars(select(WorkBatch).where(
         WorkBatch.module_type == "daily_routine").execution_options(populate_existing=True))}
     # 各业务日批次保存已接收的源时间，清零后也能拒绝历史回放。
-    versions = {}
-    for batch in batches.values():
-        for category, version in json.loads(batch.summary_json).get("source_versions", {}).items():
-            versions[category] = max(versions.get(category, []), version)
-    # 升级前的批次没有 source_versions，仍按既有卡片上的业务日期拒绝倒退。
-    if any("source_versions" not in b.summary_json for b in batches.values()):
-        for category, key in db.execute(select(WorkItem.source_category, WorkItem.business_key).where(
-            WorkItem.item_type == "daily_routine", WorkItem.business_key.startswith("auto_routine:")
-        )):
-            versions[category] = max(versions.get(category, []), [key.split(":")[1], ""])
+    versions = accepted_versions(db, batches.values())
     changed = 0
-    for category, (version, counts, anchors, unmatched) in sources.items():
+    for category, (version, rows, extra) in sources.items():
         day = version[0]
         previous = versions.get(category, [])
         if version < previous:
             continue
+        counts, anchors, unmatched = _aggregate(db, active, inactive_ids, rows, extra, resolved)
         prefix = f"auto_routine:{day}:{category}:"
         existing = {w.business_key: w for w in db.scalars(select(WorkItem).where(
             WorkItem.item_type == "daily_routine", WorkItem.source_category == category,
@@ -163,10 +182,16 @@ def sync_daily_routine_todos(db: Session) -> int:
             summary.setdefault("source_versions", {})[category] = version
             batch.summary_json = json.dumps(summary, ensure_ascii=False)
         for wi in existing.values():
-            if wi.status in CLOSED_WORK_ITEM_STATUSES or wi.assignee_id in counts or unmatched:
+            if wi.status in CLOSED_WORK_ITEM_STATUSES:
                 continue
-            if (task_metrics(wi).get("routine_date") or "") <= day:
-                _archive(db, wi)
+            old_day = routine_day(wi)
+            if not old_day or old_day > day:
+                continue
+            if old_day < day and wi.assignee_id in counts:
+                archive_routine(db, wi, f"已由 {day} 新业务日同类自动待办替代")
+                changed += 1
+            elif wi.assignee_id not in counts and not unmatched:
+                archive_routine(db, wi, "最新快照异常已清零自动完结")
                 changed += 1
         for uid, count in counts.items():
             key = f"{prefix}u{uid}"

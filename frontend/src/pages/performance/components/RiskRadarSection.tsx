@@ -72,6 +72,7 @@ export const RiskRadarSection: React.FC<RiskRadarSectionProps> = ({ riskRadar, i
                         platform: rk.platform,
                         baseline_metric_label: rk.metric_label,
                         baseline_metric_value: `${rk.current_pct}%`,
+                        extra: { board: 'risk_radar', metric_key: rk.metric_key, supervisor: rk.supervisor_name },
                         data_page: 'perf.shops',
                         highlight_key: rk.top_shop,
                       },

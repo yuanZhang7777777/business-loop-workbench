@@ -83,6 +83,7 @@ export const OverviewPage: React.FC<WorkbenchPageProps> = ({
   const queryClient = useQueryClient()
   const {
     navigate,
+    getQueryParams,
     filters,
     setFilters,
     lockedSupervisor,
@@ -270,9 +271,17 @@ export const OverviewPage: React.FC<WorkbenchPageProps> = ({
 
   const openDispatch = useCallback((targets: DispatchDraft[]) => {
     if (!targets.length) return
-    setDispatchTargets(targets)
+    const cockpit = viewMode === 'cockpit'
+    const scope = getQueryParams({ operator: cockpit ? selectedOperator : undefined })
+    if (cockpit) {
+      delete scope.warehouse_type
+      delete scope.age_bucket
+      delete scope.accrual_only
+    }
+    setDispatchTargets(targets.map(t => t.source_category === 'risk_alert'
+      ? { ...t, extra: { date: overview?.risk_radar.biz_date, ...t.extra, filters: scope } } : t))
     setDispatchOpen(true)
-  }, [])
+  }, [viewMode, getQueryParams, selectedOperator, overview?.risk_radar.biz_date])
 
   const handleDispatchDone = useCallback(
     (itemIds: number[]) => {

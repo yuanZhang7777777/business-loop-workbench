@@ -16,7 +16,7 @@ def bj_today() -> date:
     return bj_now().date()
 
 
-def bj_deadline_end_of_day(days_ahead: int = 2, base_utc: datetime | None = None) -> datetime:
+def bj_deadline_end_of_day(days_ahead: int = 1, base_utc: datetime | None = None) -> datetime:
     """计算北京时间目标日 23:59:00，并转为库内统一的 UTC naive datetime 存储。"""
     if base_utc is not None:
         base_bj = base_utc.replace(tzinfo=timezone.utc).astimezone(BJ_TZ)

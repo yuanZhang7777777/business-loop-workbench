@@ -77,6 +77,7 @@ export interface OverviewKpis {
 
 export interface RiskRadarEntry {
   key: string
+  metric_key: string
   supervisor_name: string
   platform: string
   country: string

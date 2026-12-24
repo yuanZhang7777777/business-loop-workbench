@@ -167,6 +167,7 @@ export const ShippedLossPage: React.FC<WorkbenchPageProps> = ({
     baseline_metric_label: '明细毛利',
     baseline_metric_value: `¥${r.gross_profit_cny}`,
     loss_order_id: r.id,
+    extra: { biz_date: r.biz_date },
     data_page: 'loss.shipped',
     highlight_key: r.order_id,
   })

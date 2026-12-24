@@ -5,10 +5,11 @@ import io
 import json
 from datetime import date, timedelta
 from types import SimpleNamespace
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -43,6 +44,8 @@ from ..query_filters import (
 from ..scope import DataScope, resolve_data_scope
 from ..security import get_current_user, is_supervisor_plus, require_supervisor_plus
 from ..services.dashboard_sku_sort import sku_order, sort_skus
+from ..services.dispatch_guard import dispatch_record, link_dispatch_record
+from ..services.risk_metrics import RADAR_METRICS, freeze_risk
 from ..services.clearance_ledger import LEDGER_FIELDS, ledger_page as page_ledger, ledger_source
 from ..services.cockpit_common import parse_iso_date_or_422
 from ..services.dashboard_losses import (
@@ -388,7 +391,7 @@ def dashboard_overview(
         {
             "label": label, "key": key, "value_pct": period_rates[key], "latest_pct": cur_rates[key],
             "delta_3d_pp": round(cur_rates[key] - prev_rates[key], 2) if has_prev3 else 0.0,
-            "is_risk": (cur_rates[key] - prev_rates[key]) >= 2.0 if has_prev3 else False,
+            "is_risk": has_prev3 and round(cur_rates[key] - prev_rates[key], 2) > 2.0,
         }
         for label, key in [
             ("商品成本率", "cost_rate"), ("营销费率", "ad_rate"), ("平台费率", "platform_fee_rate"),
@@ -472,20 +475,15 @@ def dashboard_overview(
 
     # 2. >2pp 风险/改善雷达 & 上线毛利绝对 ¥ 拖累排行
     prev_days_cnt = max(1, len(prev3_set))
+    r_risks: list[dict] = []
     if len(all_dates) < 2:
         risk_radar = {"risks": [], "improvements": [], "rule_note": "至少需要连续 2 天数据计算异动"}
         margin_drag_ranking = {"basis": "online_profit", "compare": "latest_vs_prev3_avg", "total_drag_cny": 0.0, "items": []}
     else:
-        metric_specs = [
-            ("死库前毛利率", "deadstock_margin", "higher_better"), ("营销费率", "ad_rate", "lower_better"),
-            ("退款率", "refund_rate", "lower_better"), ("商品成本率", "cost_rate", "lower_better"),
-            ("平台费率", "platform_fee_rate", "lower_better"), ("头程费率", "first_leg_rate", "lower_better"),
-        ]
         expense_specs = [
             ("营销费率", "ad_rate"), ("商品成本率", "cost_rate"), ("退款率", "refund_rate"),
             ("平台费率", "platform_fee_rate"), ("头程费率", "first_leg_rate"), ("尾程运费率", "shipping_rate"),
         ]
-        r_risks: list[dict] = []
         r_imps: list[dict] = []
         drag_items: list[dict] = []
         total_drag_raw = 0.0
@@ -496,11 +494,11 @@ def dashboard_overview(
             pm = _acc_to_rates(rb["prev"])
             top_shop, top_op = max(rb["shops"].items(), key=lambda kv: kv[1])[0]
             if cm["rev"] >= 500:
-                for mlabel, mkey, direction in metric_specs:
+                for mlabel, mkey, direction in RADAR_METRICS:
                     cur_val = cm[mkey]
                     prev_val = pm[mkey]
                     delta_pp = round(cur_val - prev_val, 2)
-                    if abs(delta_pp) < 2.0:
+                    if abs(delta_pp) <= 2.0:
                         continue
                     is_risk = (delta_pp < -2.0) if direction == "higher_better" else (delta_pp > 2.0)
                     impact = round(abs(delta_pp) * (cm["rev"] ** 0.35), 2)
@@ -510,7 +508,7 @@ def dashboard_overview(
                         "platform": plat,
                         "country": ctry,
                         "country_zh": COUNTRY_ZH.get(ctry, ctry),
-                        "metric_label": mlabel,
+                        "metric_label": mlabel, "metric_key": mkey,
                         "current_pct": cur_val,
                         "prev3_pct": prev_val,
                         "delta_pp": delta_pp,
@@ -638,7 +636,7 @@ def dashboard_overview(
         ct_by_sup[c.supervisor_name] = (cc + c.consumed_value_cny, ct + c.target_value_cny)
 
     risk_cnt_by_sup: dict[str, int] = {}
-    for rk in risk_radar["risks"]:
+    for rk in r_risks:
         risk_cnt_by_sup[rk["supervisor_name"]] = risk_cnt_by_sup.get(rk["supervisor_name"], 0) + 1
 
     supervisor_summary = []
@@ -1438,7 +1436,7 @@ MAX_EXTRA_BYTES = 4096
 
 class DispatchTarget(BaseModel):
     assignee_name: str = Field(..., min_length=1)
-    title: str = Field(..., min_length=2, max_length=240)
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=240)]
     source_category: str = Field("manual", pattern=DISPATCH_SOURCE_CATEGORY_PATTERN)
     shop_name: str = ""
     sku: str = ""
@@ -1447,7 +1445,7 @@ class DispatchTarget(BaseModel):
     note: str = ""
     baseline_metric_label: str = ""
     baseline_metric_value: str = ""
-    sku_record_id: int | None = None
+    sku_record_id: int | None = Field(None, validation_alias=AliasChoices("sku_record_id", "pallet_record_id"))
     loss_order_id: int | None = None
     ref_key: str = Field("", max_length=120)
     data_page: str = Field("", max_length=40)
@@ -1457,7 +1455,7 @@ class DispatchTarget(BaseModel):
 
 class BatchDispatchRequest(BaseModel):
     source_tab: str = "dashboard"
-    deadline_days: int = Field(2, ge=1, le=14)
+    deadline_days: int = Field(1, ge=1, le=14)
     targets: list[DispatchTarget] = Field(..., min_length=1, max_length=50)
 
 
@@ -1498,6 +1496,7 @@ def dispatch_from_dashboard(
 
     created_ids: list[int] = []
     skipped_duplicates: list[str] = []
+    risk_date = latest_f01_date(db) if any(t.source_category == "risk_alert" for t in payload.targets) else ""
     for t in payload.targets:
         match = resolve_erp_owner(db, t.assignee_name)
         assignee = match.user
@@ -1518,6 +1517,9 @@ def dispatch_from_dashboard(
         if scope.user_ids is not None and assignee.id not in scope.user_ids:
             raise HTTPException(status_code=403, detail=f"无权向本团队外成员「{assignee.display_name}」派单")
 
+        if ref_key.startswith("sku_panel:") or t.data_page == "pallet.panel_trend":
+            t.source_category = "inventory_alert"
+        record = dispatch_record(db, scope, t)
         if ref_key:
             biz_key = f"snap:{ref_key}"
             if biz_key in open_business_keys:
@@ -1544,6 +1546,8 @@ def dispatch_from_dashboard(
             metrics_payload["highlight_key"] = clean_highlight
         if t.extra is not None:
             metrics_payload["extra"] = t.extra
+        if t.source_category == "risk_alert":
+            metrics_payload.update(freeze_risk(t, scope, risk_date))
 
         is_self_personal = (not is_supervisor_plus(user)) and assignee.id == user.id
         wi = WorkItem(
@@ -1586,14 +1590,7 @@ def dispatch_from_dashboard(
         if not ref_key and (t.shop_name or t.sku):
             open_keys.add((t.shop_name, t.sku, assignee.id, t.source_category))
 
-        if t.sku_record_id:
-            srec = db.get(SkuPalletRecord, t.sku_record_id)
-            if srec:
-                srec.dispatched_item_id = wi.id
-        if t.loss_order_id:
-            lrec = db.get(LossOrderDetail, t.loss_order_id)
-            if lrec:
-                lrec.dispatched_item_id = wi.id
+        link_dispatch_record(db, record, wi.id)
 
         if assignee.id != user.id:
             queue_notification(

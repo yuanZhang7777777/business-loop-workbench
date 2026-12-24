@@ -43,7 +43,7 @@ export const ShopsPage: React.FC<WorkbenchPageProps> = ({
 }) => {
   const { user } = useAuth()
   const queryClient = useQueryClient()
-  const { focus, clearFocus, resetFilters, filters, lockedSupervisor, navigate } = useGlobalFilter()
+  const { focus, clearFocus, resetFilters, filters, lockedSupervisor, navigate, getQueryParams } = useGlobalFilter()
   const isFocusedHere = focus?.page === 'perf.shops'
   const { params } = parseHashRoute(window.location.hash)
   const drill = isFocusedHere && params.from === 'cockpit' && params.date && params.q
@@ -127,6 +127,8 @@ export const ShopsPage: React.FC<WorkbenchPageProps> = ({
         : `${r.deadstock_margin_pct}%`,
     data_page: 'perf.shops',
     highlight_key: r.shop_name,
+    extra: { board: 'shop', date: data?.end_date, days: drill?.days ?? filters.days,
+      filters: getQueryParams(drill ? { operator: drill.operator, warehouse_type: 'all', age_bucket: 'all', accrual_only: false } : {}) },
   })
 
   const openDispatch = (targets: DispatchDraft[]) => {

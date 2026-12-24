@@ -14,6 +14,7 @@ from ..security import is_supervisor_plus
 from ..time_utils import BJ_TZ, bj_today
 from .effect_evidence import reset_verified_effect, task_metrics
 from .response_cache import CLOSED_WORK_ITEM_STATUSES, bump_data_version
+from .routine_todos import accepted_versions, lock_routines, routine_day
 from .task_closure import capture_task_links, lock_work_item, release_closed_task, restore_task_links
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
@@ -164,6 +165,8 @@ def _apply(db: Session, user: User, wi: WorkItem, target: str, clean_note: str, 
 
 
 def _execute(db: Session, user: User, scope: DataScope, item_id: int, action: str, note: str):
+    if action == "undo":
+        lock_routines(db)
     wi = _locked(db, scope, item_id)
     if action == "verify":
         if not is_supervisor_plus(user):
@@ -179,6 +182,8 @@ def _execute(db: Session, user: User, scope: DataScope, item_id: int, action: st
     if action == "undo":
         if not flags["can_undo"]:
             raise HTTPException(409, "仅可撤销本人当日勾选且尚未被验收的待办")
+        if flags["is_daily_routine"] and routine_day(wi) < accepted_versions(db).get(wi.source_category, [""])[0]:
+            raise HTTPException(409, "该自动待办已被更新业务日替代，不能撤销")
         marker = metrics.pop("_quick_done")
         wi.note = marker["previous_note"]
         if direct:

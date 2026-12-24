@@ -80,7 +80,10 @@ export function TodoCheck({ item, actions }: { item: FloatingTodoItem; actions: 
 }
 
 export function TodoOrigin({ item }: { item: FloatingTodoItem }) {
-  if (item.is_daily_routine) return <Tag color="geekblue">每日自动</Tag>
+  if (item.is_daily_routine) {
+    const day = item.metrics?.routine_date
+    return <Tag color="geekblue">每日自动{day ? ` · 数据 ${day.slice(5, 10).replace('-', '/')}` : ''}</Tag>
+  }
   if (item.item_type === 'report_followup') return <Tag>主管派单</Tag>
   return null
 }

@@ -8,7 +8,7 @@ import { DispatchModal, EmptyState, ErrorState, PageSkeleton, StatusLight } from
 import type { LightStatus } from '../../components/shared'
 import { useAuth } from '../../context/AuthContext'
 import { useGlobalFilter } from '../../context/GlobalFilterContext'
-import type { DispatchDraft, SourceCategory } from '../../types/navigation'
+import type { DispatchDraft } from '../../types/navigation'
 import type { SkuPanelGroupStat, SkuPanelWbDispatchPayload, SkuPanelWbReadyPayload } from '../../types/plugins'
 import { COUNTRY_CN, formatBJ } from '../../utils/format'
 
@@ -137,8 +137,7 @@ export const PanelTrendPluginPage: React.FC<WorkbenchPageProps> = ({ onTaskCreat
       const bizGroup = (payload.bizGroup || '').trim()
       const loc = (payload.loc || '').trim()
       const dayStr = (payload.latestDay || readyInfo?.latestDay || statusData?.latest_day || 'latest').trim()
-      const sourceCategory: SourceCategory =
-        (margin !== null && margin < 0) || (turnover !== null && turnover > 90) ? 'pallet_accrual' : 'inventory_alert'
+      const negativeMargin = margin !== null && margin < 0
 
       const marginStr = margin !== null ? `${margin.toFixed(1)}%` : '—'
       const turnoverStr = turnover !== null ? `${Math.round(turnover).toLocaleString('zh-CN')}天` : '—'
@@ -157,12 +156,12 @@ export const PanelTrendPluginPage: React.FC<WorkbenchPageProps> = ({ onTaskCreat
         {
           assignee_name: assignee,
           title: taskTitle ? `${prefix} ${taskTitle}`.slice(0, 240) : `${prefix} ${loc || '货盘'} 趋势整改`,
-          source_category: sourceCategory,
+          source_category: 'inventory_alert',
           sku: payload.sku,
           country: countryCode,
           note: advice ? `${context}；${advice}` : context,
-          baseline_metric_label: '30日死库前利润率 / 在库周转 / 货值',
-          baseline_metric_value: `${marginStr} / ${turnoverStr} / ${valStr}`,
+          baseline_metric_label: negativeMargin ? '30日死库前利润率' : '在库周转 / 货值',
+          baseline_metric_value: negativeMargin ? marginStr : `${turnoverStr} / ${valStr}`,
           ref_key: buildSafeRefKey(`sku_panel:${dayStr}:${bizGroup || 'all'}:${payload.sku}:${countryCode || 'ALL'}`),
           data_page: 'pallet.panel_trend',
           highlight_key: `${payload.sku}|${countryCode}`,
