@@ -60,9 +60,9 @@ from ..services.provisioning import (
     compute_sku_provision_tuple,
     evaluate_target_status,
 )
-from ..services.task_closure import active_dispatch_id
+from ..services.task_closure import refresh_dispatch_links
 from ..services.response_cache import (
-    bump_data_version,
+    invalidate_tasks,
     filters_signature,
     get_data_version,
     response_cache,
@@ -125,7 +125,6 @@ _SKU_LIGHT_COLS = (
     SkuPalletRecord.is_accrual,
     SkuPalletRecord.stock_alert,
     SkuPalletRecord.special_tag,
-    active_dispatch_id(SkuPalletRecord.dispatched_item_id),
 )
 
 _OVERVIEW_SKU_COLS = (
@@ -222,10 +221,10 @@ def dashboard_overview(
         "dashboard.overview", get_data_version(db), today_bj.isoformat(),
         scope_signature(scope), filters_signature(f, include_days=True),
     )
-    cached = response_cache.get(cache_key)
-    if cached is not None:
-        return cached
+    return response_cache.get_or_compute(cache_key, lambda: _build_overview(db, scope, f, today_bj))
 
+
+def _build_overview(db: Session, scope: DataScope, f: DashboardFilters, today_bj: date):
     latest_date = latest_f01_date(db, f.scope_profile) or (today_bj - timedelta(days=1)).isoformat()
     anchor_date = date.fromisoformat(latest_date)
     # 亏损占营收比分子、分母与 F01 下钻共用同一有效发货窗口。
@@ -752,7 +751,6 @@ def dashboard_overview(
         "supervisor_summary": supervisor_summary,
         "team_leaderboard": leaderboard,
     }
-    response_cache.set(cache_key, payload)
     return payload
 
 
@@ -794,10 +792,9 @@ def dashboard_shops(
         get_data_version(db), today_bj.isoformat(), scope_signature(scope),
         filters_signature(f, include_days=True),
     )
-    cached = response_cache.get(cache_key)
-    if cached is None:
-        cached = _build_shop_summary(db, scope, f, today_bj, anchor, operator, exact_shop)
-        response_cache.set(cache_key, cached)
+    cached = response_cache.get_or_compute(
+        cache_key, lambda: _build_shop_summary(db, scope, f, today_bj, anchor, operator, exact_shop)
+    )
     all_items, scene_counts, ship_owners, min_date, end_date = cached
     kw = search.strip().lower()
     filtered = [
@@ -821,7 +818,7 @@ def dashboard_shops(
         )
     else:
         filtered.sort(key=lambda x: (x["margin_delta_3d_pp"], -x["normal_loss_cny"], x["deadstock_margin_pct"], -x["revenue_cny"]))
-    # 任务归属按用户 ID 授权，不能从按运营显示名共享的汇总里复用。
+    # 任务按用户 ID 实时回填，不进入经营汇总缓存。
     open_shop_task = {}
     if filtered:
         tasks = select(WorkItem.shop_name, WorkItem.id, WorkItem.status).where(
@@ -1035,7 +1032,6 @@ def _serialize_sku(s: SkuPalletRecord, prov: SkuProvisionResult | None = None) -
         "is_accrual": s.is_accrual,
         "stock_alert": s.stock_alert,
         "special_tag": s.special_tag,
-        "dispatched_item_id": s.dispatched_item_id,
         **p.to_api_fields(),
     }
 
@@ -1055,9 +1051,10 @@ def dashboard_skus(
     scope = resolve_data_scope(db, user)
     kw = search.strip().lower()
     sort_key, sort_dir = sku_order(sort, sort_dir)
+    data_version = get_data_version(db)
     cache_key = (
         "dashboard.skus",
-        get_data_version(db),
+        data_version,
         scope_signature(scope),
         filters_signature(f, include_days=False),
         scene,
@@ -1066,24 +1063,14 @@ def dashboard_skus(
         page,
         page_size,
     )
-    cached = response_cache.get(cache_key)
-    if cached is not None:
-        items = cached.get("items") or []
-        page_ids = [int(it["id"]) for it in items if it.get("id") is not None]
-        if page_ids:
-            live_map = {
-                int(rid): (int(did) if did is not None else None)
-                for rid, did in db.execute(
-                    select(SkuPalletRecord.id, active_dispatch_id(SkuPalletRecord.dispatched_item_id)).where(
-                        SkuPalletRecord.id.in_(page_ids)
-                    )
-                ).all()
-            }
-            for it in items:
-                if it.get("id") is not None:
-                    it["dispatched_item_id"] = live_map.get(int(it["id"]))
-        return cached
+    payload = response_cache.get_or_compute(
+        cache_key, lambda: _build_sku_page(db, scope, f, scene, kw, sort_key, sort_dir, page, page_size)
+    )
+    refresh_dispatch_links(db, SkuPalletRecord, scope, payload["items"], data_version)
+    return payload
 
+
+def _build_sku_page(db, scope, f, scene, kw, sort_key, sort_dir, page, page_size):
     base_rows = db.execute(_apply_sku_filters(select(*_SKU_LIGHT_COLS), scope, f)).tuples().all()
 
     # 单遍纯元组扫描计算 9 个场景计数并同步筛选（避免 SQLAlchemy Row 属性开销）
@@ -1197,7 +1184,6 @@ def dashboard_skus(
         "scene_counts": scene_counts,
         "data_scope": scope.to_dict(),
     }
-    response_cache.set(cache_key, payload)
     return payload
 
 
@@ -1284,8 +1270,8 @@ def dashboard_clearance(
     state, stamp, rows, revision = ledger_source()
     key = ("dashboard.clearance", get_data_version(db), bj_today().isoformat(), user.id,
            scope_signature(scope), filters_signature(f, include_days=False), revision, ledger_sort_by, ledger_sort_dir)
-    cached = response_cache.get(key)
-    if cached is None:
+
+    def build():
         summary = _clearance_summary(db, scope, f)
         visible_ids = []
         if rows:
@@ -1293,9 +1279,9 @@ def dashboard_clearance(
             visible = {(sku.upper(), country) for sku, country in db.execute(sku_q)}
             visible_ids = [r["id"] for r in rows
                            if (r["sku"].upper(), COUNTRY_ZH_TO_CODE.get(r["country"], r["country"])) in visible]
-        cached = (summary, visible_ids)
-        response_cache.set(key, cached)
-    summary, visible_ids = cached
+        return summary, visible_ids
+
+    summary, visible_ids = response_cache.get_or_compute(key, build)
     ids = set(visible_ids)
     scoped = [dict(r, country_code=COUNTRY_ZH_TO_CODE.get(r["country"], r["country"]))
               for r in rows if r["id"] in ids]
@@ -1605,7 +1591,7 @@ def dispatch_from_dashboard(
 
     write_audit(db, user, "dashboard_batch_dispatch", "work_batch", batch.id, {"count": len(created_ids), "skipped_duplicates": len(skipped_duplicates), "source_tab": payload.source_tab})
     db.commit()
-    bump_data_version()
+    invalidate_tasks()
     return {
         "ok": True,
         "batch_id": batch.id,

@@ -26,6 +26,7 @@ from ..models import User, UserAlias
 from ..scope import DataScope, resolve_data_scope
 from .real_data_ingestor import _compute_age_hours, _sanitize_public_message
 from .scwp_slicer import ScopedScwpBundle, parse_scwp, slice_scwp_dataset
+from .singleflight import SingleFlight
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,13 @@ class _BaseMetaSnapshot:
     core_hash: str; trend_hash: str; finance_hash: str
     core_name: str; trend_name: str; finance_name: str
     meta: dict[str, Any]
+    generation: int
+
+    @property
+    def version(self):
+        return (str(self.data_dir.resolve()), self.mtime_ns, self.size,
+                self.core_hash, self.trend_hash, self.finance_hash, self.generation)
+
 
 @dataclass(frozen=True)
 class _ParsedBaseData:
@@ -64,9 +72,12 @@ class _ParsedBaseData:
 
 
 _CACHE_LOCK = threading.Lock()
+_FLIGHTS = SingleFlight()
+_BUILD_SLOTS = threading.BoundedSemaphore(2)
+_GENERATION = 0
 _META_CACHE: dict[str, _BaseMetaSnapshot] = {}
-_PARSED_CACHE: OrderedDict[tuple[str, str], _ParsedBaseData] = OrderedDict()
-_SLICE_CACHE: OrderedDict[tuple[str, str, str, tuple[str, ...]], ScopedScwpBundle] = OrderedDict()
+_PARSED_CACHE: OrderedDict[tuple, _ParsedBaseData] = OrderedDict()
+_SLICE_CACHE: OrderedDict[tuple, ScopedScwpBundle] = OrderedDict()
 _MAX_PARSED_CACHE = 2
 
 
@@ -83,7 +94,9 @@ def clean_person_name(raw: str) -> str:
 
 def clear_sku_panel_cache() -> int:
     """清空元信息缓存、已解析基线二进制与 SCWP 裁剪 LRU 缓存，返回清空的裁剪条目数。"""
+    global _GENERATION
     with _CACHE_LOCK:
+        _GENERATION += 1
         cleared = len(_SLICE_CACHE)
         _META_CACHE.clear()
         _PARSED_CACHE.clear()
@@ -168,6 +181,13 @@ def _load_base_meta(data_dir: Path) -> _BaseMetaSnapshot | None:
     st = meta_path.stat()
     dir_key = str(data_dir.resolve())
     with _CACHE_LOCK:
+        generation = _GENERATION
+    return _FLIGHTS.run(("meta", dir_key, st.st_mtime_ns, st.st_size, generation),
+                        lambda: _read_base_meta(data_dir, meta_path, st, dir_key, generation))
+
+
+def _read_base_meta(data_dir, meta_path, st, dir_key, generation):
+    with _CACHE_LOCK:
         cached = _META_CACHE.get(dir_key)
         if cached is not None and cached.mtime_ns == st.st_mtime_ns and cached.size == st.st_size:
             return cached
@@ -188,9 +208,11 @@ def _load_base_meta(data_dir: Path) -> _BaseMetaSnapshot | None:
     snap = _BaseMetaSnapshot(
         data_dir=data_dir, meta_path=meta_path, mtime_ns=st.st_mtime_ns, size=st.st_size,
         core_hash=core_hash, trend_hash=trend_hash, finance_hash=finance_hash,
-        core_name=core_name, trend_name=trend_name, finance_name=finance_name, meta=meta,
+        core_name=core_name, trend_name=trend_name, finance_name=finance_name, meta=meta, generation=generation,
     )
     with _CACHE_LOCK:
+        if generation != _GENERATION:
+            return snap
         prev = _META_CACHE.get(dir_key)
         _META_CACHE[dir_key] = snap
         if prev is not None:
@@ -202,7 +224,11 @@ def _load_base_meta(data_dir: Path) -> _BaseMetaSnapshot | None:
 
 
 def _load_parsed_base(base: _BaseMetaSnapshot) -> _ParsedBaseData:
-    cache_key = (str(base.data_dir.resolve()), base.core_hash)
+    cache_key = base.version
+    return _FLIGHTS.run(("parsed", cache_key), lambda: _parse_base(base, cache_key))
+
+
+def _parse_base(base: _BaseMetaSnapshot, cache_key: tuple) -> _ParsedBaseData:
     with _CACHE_LOCK:
         cached = _PARSED_CACHE.get(cache_key)
         if cached is not None:
@@ -219,6 +245,8 @@ def _load_parsed_base(base: _BaseMetaSnapshot) -> _ParsedBaseData:
         sup_norm_by_code=tuple(clean_person_name(s).lower() for s in (dicts.get("supervisor") or [])),
     )
     with _CACHE_LOCK:
+        if _META_CACHE.get(cache_key[0]) is not base:
+            return parsed
         _PARSED_CACHE[cache_key] = parsed
         _PARSED_CACHE.move_to_end(cache_key)
         while len(_PARSED_CACHE) > _MAX_PARSED_CACHE:
@@ -346,20 +374,29 @@ def _get_or_build_scoped_bundle(
     db: Session, scope: DataScope, base: _BaseMetaSnapshot, cfg: Settings
 ) -> ScopedScwpBundle:
     allowed_names = _collect_allowed_names(db, scope)
-    cache_key = (str(base.data_dir.resolve()), base.core_hash, f"{base.mtime_ns}:{scope.level}", tuple(sorted(allowed_names)))
+    cache_key = (*base.version, scope.level, frozenset(scope.user_ids or ()), frozenset(allowed_names))
     max_entries = max(1, cfg.sku_panel_slice_cache_max)
+    return _FLIGHTS.run(("slice", cache_key),
+                        lambda: _build_bundle(base, scope.level, allowed_names, cache_key, max_entries))
 
+
+def _build_bundle(base: _BaseMetaSnapshot, level: str, allowed_names: set[str],
+                  cache_key: tuple, max_entries: int) -> ScopedScwpBundle:
     with _CACHE_LOCK:
         cached = _SLICE_CACHE.get(cache_key)
         if cached is not None:
             _SLICE_CACHE.move_to_end(cache_key)
             return cached
 
-    parsed = _load_parsed_base(base)
-    keep_indices = _compute_keep_indices(parsed, scope.level, allowed_names)
-    bundle = slice_scwp_dataset(base.meta, parsed.core_parsed, parsed.trend_parsed, parsed.fin_parsed, keep_indices)
-    bundle = _attach_json(base, bundle, keep_indices, parsed)
+    # 仅不同权限的冷构建占用名额，同键等待者和热读不排队。
+    with _BUILD_SLOTS:
+        parsed = _load_parsed_base(base)
+        keep_indices = _compute_keep_indices(parsed, level, allowed_names)
+        bundle = slice_scwp_dataset(base.meta, parsed.core_parsed, parsed.trend_parsed, parsed.fin_parsed, keep_indices)
+        bundle = _attach_json(base, bundle, keep_indices, parsed)
     with _CACHE_LOCK:
+        if _META_CACHE.get(cache_key[0]) is not base:
+            return bundle
         _SLICE_CACHE[cache_key] = bundle
         _SLICE_CACHE.move_to_end(cache_key)
         while len(_SLICE_CACHE) > max_entries:

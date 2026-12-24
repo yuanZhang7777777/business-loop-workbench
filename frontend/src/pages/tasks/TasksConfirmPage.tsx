@@ -9,7 +9,6 @@ import {
   SearchOutlined,
   SnippetsOutlined,
 } from '@ant-design/icons'
-import { useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
   Button,
@@ -30,7 +29,6 @@ import type { ColumnsType } from 'antd/es/table'
 import { TodoCheck, TodoOrigin, TodoProgress, useTodoActions } from '../../components/shared/TodoActions'
 import { apiFetch } from '../../api/client'
 import {
-  invalidateTasksQueries,
   useFloatingTodoSummary,
   useTaskAssignees,
   useTaskItems,
@@ -48,12 +46,10 @@ import { TaskStatusDistribution } from './components/TaskStatusDistribution'
 
 export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
   initialSubtab = 'items',
-  refreshTick = 0,
   onJumpToData,
   onTaskCreated,
 }) => {
   const { user } = useAuth()
-  const queryClient = useQueryClient()
   const { navigate, setFocus } = useGlobalFilter()
   const isSupPlus = Boolean(user?.can_dispatch)
 
@@ -104,14 +100,7 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
   const reviewQuery = useTaskReviewStats()
   const assigneesQuery = useTaskAssignees()
 
-  useEffect(() => {
-    if (refreshTick > 0) invalidateTasksQueries(queryClient)
-  }, [refreshTick, queryClient])
-
-  const refreshAll = () => {
-    invalidateTasksQueries(queryClient)
-    onTaskCreated?.()
-  }
+  const refreshAll = () => onTaskCreated?.()
 
   const handleJump = (item: FloatingTodoItem) => {
     if (onJumpToData) {

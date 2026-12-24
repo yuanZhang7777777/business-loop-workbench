@@ -42,6 +42,31 @@ def losses(tmp_path, monkeypatch):
         engine.dispose()
 
 
+def test_statistics_shared_across_pages_and_sort_orders(losses, monkeypatch):
+    from unittest.mock import Mock
+    from app.services import dashboard_losses
+    db, add, query = losses
+    add("SYN-SPLIT", "A", -2.005001)
+    add("SYN-SPLIT", "B", 1.000001, supervisor="S2", operator="O2", clearance=True)
+    for i in range(13):
+        add(f"SYN-{i}", str(i), -1)
+    db.commit()
+    totals = Mock(wraps=dashboard_losses.order_loss_totals)
+    monkeypatch.setattr(dashboard_losses, "order_loss_totals", totals)
+    pages = [query(page=i, page_size=5) for i in (1, 2, 3)]
+    assert len({row["id"] for p in pages for row in p["items"]}) == 15
+    for result in [*pages, query(page_size=9, sort_dir="desc")]:
+        assert result["bucket_counts"] == {"all": 15, "clearance_loss": 1, "normal_loss": 14, "exempt_new": 0}
+        assert result["summary"] == {"total_orders": 14, "total_loss_cny": 14.01,
+                                     "top_drivers": pages[0]["summary"]["top_drivers"]}
+        assert sum(d["count"] for d in result["summary"]["top_drivers"]) == 15
+        assert [s["loss_cny"] for s in result["supervisor_ranking"]] == [15.01, 0.0]
+    assert totals.call_count == 1
+    assert query(names={"O1"})["summary"]["total_loss_cny"] == 15.01
+    assert query(search="SYN-SPLIT")["summary"]["total_loss_cny"] == 1.01
+    assert totals.call_count == 3
+
+
 def test_split_order_preserves_lines_and_nets_profit_before_paging(losses):
     db, add, query = losses
     add("SYN-SPLIT", "SYN-1", 5, day="2026-12-11")

@@ -20,7 +20,7 @@ from ..models import LossOrderDetail, ShipmentDailyMetric
 from ..query_filters import DashboardFilters, apply_loss_filters
 from ..scope import DataScope
 from ..time_utils import bj_today
-from .task_closure import active_dispatch_id
+from .task_closure import refresh_dispatch_links
 from .response_cache import (
     filters_signature,
     get_data_version,
@@ -52,7 +52,6 @@ _LOSS_PAGE_COLS = (
     LossOrderDetail.shipping_fee_cny,
     LossOrderDetail.refund_cny,
     LossOrderDetail.loss_driver,
-    active_dispatch_id(LossOrderDetail.dispatched_item_id),
 )
 
 
@@ -179,7 +178,6 @@ def _serialize_loss_tuple(row: tuple[Any, ...]) -> dict[str, Any]:
         "shipping_fee_cny": round(float(row[17] or 0.0), 2),
         "refund_cny": round(float(row[18] or 0.0), 2),
         "loss_driver": row[19],
-        "dispatched_item_id": row[20],
     }
 
 
@@ -208,34 +206,42 @@ def get_dashboard_losses(
     safe_page = max(1, int(page))
     safe_page_size = max(5, min(100, int(page_size)))
 
-    cache_key = (
+    data_version = get_data_version(db)
+    stats_key = (
         "dashboard.losses",
-        get_data_version(db),
+        data_version,
         scope_signature(scope),
         filters_signature(f, include_days=True),
         bucket_filter,
         kw,
-        safe_page,
-        safe_page_size, sort_by, sort_dir,
     )
-    cached = response_cache.get(cache_key)
-    if cached is not None:
-        items = cached.get("items") or []
-        page_ids = [int(it["id"]) for it in items if it.get("id") is not None]
-        if page_ids:
-            live_map = {
-                int(rid): (int(did) if did is not None else None)
-                for rid, did in db.execute(
-                    select(LossOrderDetail.id, active_dispatch_id(LossOrderDetail.dispatched_item_id)).where(
-                        LossOrderDetail.id.in_(page_ids)
-                    )
-                ).all()
-            }
-            for it in items:
-                if it.get("id") is not None:
-                    it["dispatched_item_id"] = live_map.get(int(it["id"]))
-        return cached
+    stats, start, end = response_cache.get_or_compute(
+        stats_key, lambda: _loss_statistics(db, scope, f, bucket_filter, kw)
+    )
 
+    def page_items():
+        offset = (safe_page - 1) * safe_page_size
+        if offset >= stats["total"]:
+            return []
+        filtered = _apply_bucket_and_search(
+            visible_loss_lines(scope, f, start, end), bucket_filter, kw,
+            sqlite=db.get_bind().dialect.name == "sqlite",
+        )
+        page_q = filtered.order_by(
+            empty.asc(),
+            column.desc() if sort_dir == "desc" else column.asc(),
+            LossOrderDetail.biz_date.asc(),
+            LossOrderDetail.id.asc(),
+        ).offset(offset).limit(safe_page_size)
+        return [_serialize_loss_tuple(row) for row in db.execute(page_q).tuples()]
+
+    page_key = (*stats_key, safe_page, safe_page_size, sort_by, sort_dir)
+    items = response_cache.get_or_compute(page_key, page_items)
+    refresh_dispatch_links(db, LossOrderDetail, scope, items, data_version)
+    return {**stats, "page": safe_page, "page_size": safe_page_size, "items": items, "data_scope": scope.to_dict()}
+
+
+def _loss_statistics(db: Session, scope: DataScope, f: DashboardFilters, bucket_filter: str, kw: str):
     latest_date = latest_f01_date(db, f.scope_profile)
     anchor_date = date.fromisoformat(latest_date) if latest_date else bj_today()
     min_date = (anchor_date - timedelta(days=max(0, f.days - 1))).strftime("%Y-%m-%d")
@@ -285,37 +291,16 @@ def get_dashboard_losses(
         key=lambda x: (-x["count"], x["driver"]),
     )
 
-    # 4. 当前页明细（仅查 LIMIT/OFFSET 轻量列元组）
     total_rows = sum(d["count"] for d in top_drivers)
-    items: list[dict[str, Any]] = []
-    offset = (safe_page - 1) * safe_page_size
-    if offset < total_rows:
-        page_q = (
-            filtered.order_by(
-                empty.asc(),
-                column.desc() if sort_dir == "desc" else column.asc(),
-                LossOrderDetail.biz_date.asc(),
-                LossOrderDetail.id.asc(),
-            )
-            .offset(offset)
-            .limit(safe_page_size)
-        )
-        items = [_serialize_loss_tuple(row) for row in db.execute(page_q).tuples().all()]
-
     payload = {
         "bucket_filter": bucket_filter,
         "bucket_counts": bucket_counts,
         "total": total_rows,
-        "page": safe_page,
-        "page_size": safe_page_size,
         "summary": {
             "total_orders": total_orders,
             "total_loss_cny": total_loss,
             "top_drivers": top_drivers,
         },
         "supervisor_ranking": sup_ranking,
-        "items": items,
-        "data_scope": scope.to_dict(),
     }
-    response_cache.set(cache_key, payload)
-    return payload
+    return payload, min_date, anchor_date.isoformat()

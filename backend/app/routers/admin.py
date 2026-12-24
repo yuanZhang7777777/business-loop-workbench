@@ -18,6 +18,7 @@ from ..database import get_db
 from ..services.task_closure import pending_extension_clause
 from ..services.user_offboarding import handover_tasks, management_owners, validate_supervisor
 from ..services.routine_todos import lock_routines
+from ..services.response_cache import invalidate_all, invalidate_tasks
 from ..erp_matcher import resolve_erp_owner
 from ..models import (
     AuditEvent,
@@ -218,6 +219,7 @@ def update_user_supervisor(
         },
     )
     db.commit()
+    invalidate_all()
     return {
         "ok": True,
         "user_id": target.id,
@@ -336,6 +338,7 @@ def deactivate_user(
         },
     )
     db.commit()
+    invalidate_all()
     return {"ok": True, "user_id": target.id, "employment_status": target.employment_status, "handed_over_tasks": counts["handed_over_tasks"]}
 
 
@@ -426,6 +429,7 @@ def resolve_erp_anomaly(
 
     write_audit(db, actor, "erp_anomaly_resolve", "erp_shop_anomaly", anom.id, {"assignee": assignee.display_name, "bind_alias": payload.bind_as_alias})
     db.commit()
+    invalidate_all()
     return {"ok": True, "id": anom.id, "status": anom.status}
 
 
@@ -693,6 +697,8 @@ def import_warehouse_bundle(
     except Exception:
         logger.exception("import_warehouse_bundle failed")
         raise HTTPException(status_code=500, detail="数仓包导入失败，请稍后重试或联系系统管理员")
+    if not res["dry_run"]:
+        invalidate_all()
     return {
         "ok": True,
         "dry_run": res["dry_run"],
@@ -722,6 +728,7 @@ def refresh_real_automation_snapshots(
         {"results": results, "automation_hub": hub_results},
     )
     db.commit()
+    invalidate_all()
     return {"ok": True, "results": results, "automation_hub": hub_results}
 
 
@@ -734,4 +741,5 @@ def trigger_tasks_effect_recheck(payload: RecheckEffectsRequest = Body(default_f
     summary = recheck_pending_work_items(db, force=payload.force, actor_name=actor.display_name)
     write_audit(db, actor, "tasks_effect_recheck", "work_item", "batch", {"force": payload.force, **summary})
     db.commit()
+    invalidate_tasks()
     return {"ok": True, **summary}

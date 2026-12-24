@@ -4,7 +4,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import ScalarSelect
 
 from ..models import ExtensionRequest, LossOrderDetail, SkuPalletRecord, WorkItem
-from .response_cache import CLOSED_WORK_ITEM_STATUSES
+from ..scope import DataScope
+from .response_cache import CLOSED_WORK_ITEM_STATUSES, get_task_version, scope_signature
+from .singleflight import SingleFlight
+
+_DISPATCH_READS = SingleFlight()
 
 
 def _open_task_ids():
@@ -14,6 +18,25 @@ def _open_task_ids():
 def active_dispatch_id(column):
     """读取时屏蔽历史悬挂引用，保留原始记录。"""
     return case((column.in_(_open_task_ids()), column), else_=None).label("dispatched_item_id")
+
+
+def refresh_dispatch_links(db: Session, model, scope: DataScope, items: list[dict], data_version: tuple) -> None:
+    """只对已裁剪的当页行回填在途引用，冷请求与并发等待者也读取最新值。"""
+    if not items:
+        return
+    ids = tuple(item["id"] for item in items)
+    key = (data_version, get_task_version(), model, scope_signature(scope), ids)
+
+    def fetch():
+        query = select(model.id, active_dispatch_id(model.dispatched_item_id)).where(model.id.in_(ids))
+        if scope.display_names is not None:
+            query = query.where(model.operator_name.in_(scope.display_names))
+        return dict(db.execute(query).all())
+
+    # 不持久缓存。同版本的并发读可合并，提交后的新请求不会等待或复用旧在途查询。
+    live = _DISPATCH_READS.run(key, fetch)
+    for item in items:
+        item["dispatched_item_id"] = live.get(item["id"])
 
 
 def pending_extension_clause():

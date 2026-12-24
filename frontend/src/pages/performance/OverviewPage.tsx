@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CloseCircleOutlined } from '@ant-design/icons'
-import { useQueryClient } from '@tanstack/react-query'
 import { Button, Segmented, Space, Tag, Tooltip } from 'antd'
 import { useCockpitInsights, useCockpitSummary } from '../../api/hooks/useCockpit'
-import { invalidateDashboardQueries, useDashboardOverview } from '../../api/hooks/useDashboard'
-import { invalidateTasksQueries } from '../../api/hooks/useTasks'
+import { useDashboardOverview } from '../../api/hooks/useDashboard'
 import type { WorkbenchPageProps } from '../../app/pageRegistry'
 import { DispatchModal, FilterBar, PageHeader } from '../../components/shared'
 import type { FilterBarProps } from '../../components/shared'
@@ -80,7 +78,6 @@ export const OverviewPage: React.FC<WorkbenchPageProps> = ({
   onFreshnessUpdate,
 }) => {
   const { user } = useAuth()
-  const queryClient = useQueryClient()
   const {
     navigate,
     getQueryParams,
@@ -283,15 +280,6 @@ export const OverviewPage: React.FC<WorkbenchPageProps> = ({
     setDispatchOpen(true)
   }, [viewMode, getQueryParams, selectedOperator, overview?.risk_radar.biz_date])
 
-  const handleDispatchDone = useCallback(
-    (itemIds: number[]) => {
-      invalidateDashboardQueries(queryClient)
-      invalidateTasksQueries(queryClient)
-      onTaskCreated?.(itemIds)
-    },
-    [queryClient, onTaskCreated],
-  )
-
   const filterBarOptions = useMemo(() => {
     if (overview?.filter_options) return overview.filter_options
     const meta = summaryQuery.data?.meta
@@ -478,7 +466,7 @@ export const OverviewPage: React.FC<WorkbenchPageProps> = ({
         targets={dispatchTargets}
         sourceTab="perf.overview"
         onClose={() => setDispatchOpen(false)}
-        onDone={handleDispatchDone}
+        onDone={(ids) => onTaskCreated?.(ids)}
       />
     </div>
   )

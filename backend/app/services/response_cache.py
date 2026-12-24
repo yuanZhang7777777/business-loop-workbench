@@ -1,37 +1,33 @@
-"""M5 P2-04 进程内版本化响应缓存（线程安全 LRU，无后台线程、无定时任务）。
-
-缓存约定见 docs/ARCHITECTURE.md §4.4：
-- 容量默认取 settings.response_cache_max_entries（256）
-- 缓存键由 (端点, data_version, scope_signature, 筛选元组, 分页/排序参数) 组成
-- data_version = (进程内 epoch, 库标识, warehouse_sync_status.synced_at, count(work_items), open_count, max(work_items.updated_at))
-- 导入成功、待办派发或状态变更后自动失效，不残留脏缓存
-"""
+"""线程安全 LRU。经营聚合按数仓版本缓存，待办状态在权限范围内实时回填。"""
 from __future__ import annotations
 
 import copy
-import json
 import threading
-import zlib
 from collections import OrderedDict
-from typing import Any
+from typing import Any, Callable
 
-from sqlalchemy import case, func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models import SystemSetting, WorkItem
+from ..models import SystemSetting
 from ..query_filters import DashboardFilters
 from ..scope import DataScope
+from .singleflight import SingleFlight
 
 CLOSED_WORK_ITEM_STATUSES: tuple[str, ...] = ("verified", "failed_archived")
 
 _EPOCH_LOCK = threading.Lock()
 _DATA_EPOCH = 0
+_TASK_EPOCH = 0
 
 
-def get_epoch() -> int:
+def get_task_version() -> int:
     with _EPOCH_LOCK:
-        return _DATA_EPOCH
+        return _TASK_EPOCH
+
+
+get_epoch = get_task_version
 
 
 class ResponseCache:
@@ -41,7 +37,9 @@ class ResponseCache:
         cap = settings.response_cache_max_entries if max_entries is None else int(max_entries)
         self._max_entries = max(1, cap)
         self._store: OrderedDict[Any, Any] = OrderedDict()
-        self._lock = threading.RLock()
+        self._lock = threading.Lock()
+        self._flights = SingleFlight()
+        self._generation = 0
         self._hits = 0
         self._misses = 0
 
@@ -50,17 +48,40 @@ class ResponseCache:
         return self._max_entries
 
     def get(self, key: Any) -> Any | None:
+        return copy.deepcopy(self._lookup(key))
+
+    def _lookup(self, key: Any) -> Any | None:
         with self._lock:
             if key not in self._store:
                 self._misses += 1
                 return None
             self._store.move_to_end(key)
             self._hits += 1
-            return copy.deepcopy(self._store[key])
+            return self._store[key]
+
+    def get_or_compute(self, key: Any, compute: Callable[[], Any]) -> Any:
+        with self._lock:
+            generation = self._generation
+
+        def load():
+            cached = self._lookup(key)
+            if cached is not None:
+                return cached
+            value = compute()
+            cloned = copy.deepcopy(value)
+            self._put(key, cloned, generation)
+            return cloned
+
+        # 等待者各自回填副本，计算与拷贝期间都不占用 LRU 锁。
+        return copy.deepcopy(self._flights.run((generation, key), load))
 
     def set(self, key: Any, value: Any) -> None:
-        cloned = copy.deepcopy(value)
+        self._put(key, copy.deepcopy(value))
+
+    def _put(self, key: Any, cloned: Any, generation: int | None = None) -> None:
         with self._lock:
+            if generation is not None and generation != self._generation:
+                return
             if key in self._store:
                 self._store.move_to_end(key)
             self._store[key] = cloned
@@ -69,6 +90,7 @@ class ResponseCache:
 
     def clear(self) -> None:
         with self._lock:
+            self._generation += 1
             self._store.clear()
 
     def stats(self) -> dict[str, int]:
@@ -85,23 +107,32 @@ class ResponseCache:
 response_cache = ResponseCache()
 
 
-def bump_data_version() -> int:
-    """显式递增进程内数据版本号并清空响应缓存（如数仓包导入提交后）。"""
-    global _DATA_EPOCH
+def invalidate_tasks() -> int:
+    global _TASK_EPOCH
+    with _EPOCH_LOCK:
+        _TASK_EPOCH += 1
+        return _TASK_EPOCH
+
+
+# 旧入口由待办流转、自动滚存与导入共用。导入本身还会原子更新 warehouse_sync_status。
+bump_data_version = invalidate_tasks
+
+
+def invalidate_all() -> int:
+    """全量导入或组织调整后，同时失效经营与待办数据。"""
+    global _DATA_EPOCH, _TASK_EPOCH
     with _EPOCH_LOCK:
         _DATA_EPOCH += 1
+        _TASK_EPOCH += 1
         new_epoch = _DATA_EPOCH
     response_cache.clear()
     return new_epoch
 
 
-def scope_signature(scope: DataScope) -> str:
-    """稳定编码 DataScope（scope.level + sorted(display_names) 的 CRC32，跨进程确定性）。"""
-    if scope.display_names is None:
-        return f"{scope.level}:ALL"
-    names = sorted(scope.display_names)
-    digest = zlib.crc32("\x1f".join(names).encode("utf-8")) & 0xFFFFFFFF
-    return f"{scope.level}:{len(names)}:{digest:08x}"
+def scope_signature(scope: DataScope) -> tuple[Any, ...]:
+    return (scope.level, scope.label, scope.tier_label, scope.visible_user_count, scope.subordinate_count,
+            None if scope.user_ids is None else frozenset(scope.user_ids),
+            None if scope.display_names is None else frozenset(scope.display_names))
 
 
 def filters_signature(f: DashboardFilters, *, include_days: bool = True) -> tuple[Any, ...]:
@@ -124,38 +155,8 @@ def filters_signature(f: DashboardFilters, *, include_days: bool = True) -> tupl
 
 
 def get_data_version(db: Session) -> tuple[Any, ...]:
-    """读取当前数据版本签名：epoch + 库标识 + warehouse_sync_status.synced_at + work_items 水位。"""
-    bind = db.get_bind()
-    bind_key = str(getattr(bind, "url", "")) if bind is not None else ""
-
-    synced_at_token = ""
-    try:
-        row = db.get(SystemSetting, "warehouse_sync_status")
-        if row and row.value_json:
-            payload = json.loads(row.value_json)
-            if isinstance(payload, dict):
-                synced_at_token = str(payload.get("synced_at") or "")
-            if not synced_at_token and row.updated_at is not None:
-                synced_at_token = row.updated_at.isoformat()
-    except Exception:
-        synced_at_token = ""
-
-    wi_cnt, wi_open_cnt, wi_max_upd = db.execute(
-        select(
-            func.count(WorkItem.id),
-            func.coalesce(
-                func.sum(case((WorkItem.status.notin_(CLOSED_WORK_ITEM_STATUSES), 1), else_=0)),
-                0,
-            ),
-            func.max(WorkItem.updated_at),
-        )
-    ).one()
-
-    return (
-        get_epoch(),
-        bind_key,
-        synced_at_token,
-        int(wi_cnt or 0),
-        int(wi_open_cnt or 0),
-        wi_max_upd.isoformat() if wi_max_upd is not None else "",
-    )
+    """导入事务写入微秒级更新时间，独立进程导入和同秒重复导入也能识别。"""
+    with _EPOCH_LOCK:
+        epoch = _DATA_EPOCH
+    revision = db.scalar(select(SystemSetting.updated_at).where(SystemSetting.key == "warehouse_sync_status"))
+    return epoch, db.get_bind(), revision

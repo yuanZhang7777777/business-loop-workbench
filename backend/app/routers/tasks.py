@@ -25,7 +25,7 @@ from ..notifications import queue_notification
 from ..scope import DataScope, resolve_data_scope
 from ..security import get_current_user, is_manager_or_admin, is_supervisor_plus, require_supervisor_plus
 from ..services.effect_evidence import has_verified_effect, task_metrics
-from ..services.response_cache import CLOSED_WORK_ITEM_STATUSES
+from ..services.response_cache import CLOSED_WORK_ITEM_STATUSES, invalidate_tasks
 from ..services.routine_todos import accepted_versions, refresh_routine_todos, routine_day
 from ..services.task_actions import action_flags, batch_action, can_verify, single_action, today_progress
 from ..services.task_closure import lock_work_item
@@ -666,6 +666,7 @@ def quick_create_task(
         )
     write_audit(db, user, "task_quick_create", "work_item", wi.id, {"assignee": wi.original_assignee_name})
     db.commit()
+    invalidate_tasks()
     return {"ok": True, "id": wi.id, "assignee_name": wi.original_assignee_name}
 
 
@@ -759,6 +760,7 @@ def paste_split_tasks(
 
     write_audit(db, user, "task_paste_split", "work_batch", batch.id, {"created": len(created), "unmatched": len(unmatched_rows)})
     db.commit()
+    invalidate_tasks()
     return {"ok": True, "batch_id": batch.id, "created_count": len(created), "created": created, "unmatched": unmatched_rows}
 
 
@@ -894,6 +896,7 @@ def create_extension(
 
     write_audit(db, user, "extension_request_create", "extension_request", ext.id, {"work_item_id": wi.id, "extra_days": payload.extra_days})
     db.commit()
+    invalidate_tasks()
     return {"ok": True, "id": ext.id, "new_deadline_at": iso_utc(new_dt)}
 
 
@@ -948,4 +951,5 @@ def decide_extension(
     )
     write_audit(db, user, "extension_request_decide", "extension_request", ext.id, {"decision": payload.decision})
     db.commit()
+    invalidate_tasks()
     return {"ok": True, "id": ext.id, "status": ext.status}
