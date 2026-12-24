@@ -1,0 +1,49 @@
+.wb-glossary {
+  color: var(--wb-text-2);
+  font-size: var(--wb-fs-base);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.wb-glossary nav {
+  position: sticky;
+  top: 0;
+  padding: var(--wb-space-3) var(--wb-space-4);
+  border-bottom: 1px solid var(--wb-border);
+  background: var(--wb-canvas);
+}
+
+.wb-glossary article { padding: var(--wb-space-4); }
+.wb-glossary h2 { margin: 0; font-size: var(--wb-fs-lg); color: var(--wb-primary); }
+.wb-glossary h3 {
+  margin: var(--wb-space-4) 0 var(--wb-space-1);
+  color: var(--wb-text);
+  font-size: var(--wb-fs-md);
+}
+.wb-glossary p { margin: 0; }
+
+.wb-glossary-time {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--wb-space-3);
+  margin-top: var(--wb-space-2);
+  font-size: var(--wb-fs-xs);
+}
+.wb-glossary-time strong { color: var(--wb-warning-fg); }
+
+.wb-glossary code,
+.wb-glossary-note {
+  display: block;
+  padding: var(--wb-space-2) var(--wb-space-3);
+  border-radius: var(--wb-radius-sm);
+}
+.wb-glossary code {
+  margin-top: var(--wb-space-1);
+  color: var(--wb-text);
+  background: var(--wb-rail);
+  font-family: ui-monospace, monospace;
+}
+.wb-glossary-note {
+  color: var(--wb-warning-fg);
+  background: var(--wb-warning-bg);
+}

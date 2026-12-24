@@ -110,11 +110,15 @@ def _archive(db, wi):
 
 
 def sync_daily_routine_todos(db: Session) -> int:
-    active = {u.id: u for u in db.scalars(select(User).where(User.employment_status == "active"))}
+    active = None
     resolved, sources = {}, {}
     for category, snap, data, rows, extra in _sources():
         version = _version(snap, data)
         if version:
+            if active is None:
+                active = {u.id: u for u in db.execute(select(
+                    User.id, User.display_name, User.supervisor_id
+                ).where(User.employment_status == "active"))}
             sources[category] = (version, *_aggregate(db, active, rows, extra, resolved))
     if not sources:
         return 0

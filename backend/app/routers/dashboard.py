@@ -6,8 +6,8 @@ import json
 from datetime import date, timedelta
 from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -47,7 +47,7 @@ from ..services.clearance_ledger import LEDGER_FIELDS, ledger_page as page_ledge
 from ..services.cockpit_common import parse_iso_date_or_422
 from ..services.dashboard_losses import (
     EXEMPT_NORMAL_LOSS, get_dashboard_losses, grouped_order_losses, latest_f01_date,
-    order_loss_totals, visible_loss_lines,
+    overview_order_losses, visible_loss_lines,
 )
 from ..services.provisioning import (
     HEALTH_BUCKET_META,
@@ -172,21 +172,6 @@ def _build_filters(
     )
 
 
-def _compute_rates(rows: list[ShipmentDailyMetric]) -> dict[str, float]:
-    rev = sum(r.revenue_cny for r in rows)
-    return {
-        "rev": rev,
-        "deadstock_margin": _pct(sum(r.deadstock_profit_cny for r in rows), rev),
-        "online_margin": _pct(sum(r.online_profit_cny for r in rows), rev),
-        "cost_rate": _pct(sum(r.cost_cny for r in rows), rev),
-        "platform_fee_rate": _pct(sum(r.platform_fee_cny for r in rows), rev),
-        "first_leg_rate": _pct(sum(r.first_leg_fee_cny for r in rows), rev),
-        "ad_rate": _pct(sum(r.marketing_fee_cny for r in rows), rev),
-        "refund_rate": _pct(sum(r.refund_cny for r in rows), rev),
-        "shipping_rate": _pct(sum(r.shipping_fee_cny for r in rows), rev),
-    }
-
-
 def _filter_options(db: Session, scope: DataScope, profile: str, radar_min_date: str):
     # 筛选栏可选项（仅基于用户权限，不受当前已选筛选收窄影响）
     opt_ship_q = select(
@@ -198,6 +183,10 @@ def _filter_options(db: Session, scope: DataScope, profile: str, radar_min_date:
     if scope.display_names is not None:
         opt_ship_q = opt_ship_q.where(ShipmentDailyMetric.operator_name.in_(scope.display_names))
     opt_rows = list(db.execute(opt_ship_q.distinct()).all())
+    return _options_from_rows(opt_rows)
+
+
+def _options_from_rows(opt_rows):
     return {
         "supervisors": sorted({r[0] for r in opt_rows if r[0]}),
         "departments": sorted({r[1] for r in opt_rows if r[1]}),
@@ -227,11 +216,8 @@ def dashboard_overview(
     scope = resolve_data_scope(db, user)
     today_bj = bj_today()
     cache_key = (
-        "dashboard.overview",
-        get_data_version(db),
-        today_bj.isoformat(),
-        scope_signature(scope),
-        filters_signature(f, include_days=True),
+        "dashboard.overview", get_data_version(db), today_bj.isoformat(),
+        scope_signature(scope), filters_signature(f, include_days=True),
     )
     cached = response_cache.get(cache_key)
     if cached is not None:
@@ -243,11 +229,18 @@ def dashboard_overview(
     min_date = (anchor_date - timedelta(days=max(0, f.days - 1))).isoformat()
     radar_min_date = (anchor_date - timedelta(days=max(6, f.days - 1))).isoformat()
 
-    filter_options = _filter_options(db, scope, f.scope_profile, radar_min_date)
-
-    recent_tuples = db.execute(_apply_ship_filters(select(*_SHIP_LIGHT_COLS), scope, f, radar_min_date)).tuples().all()
-    listing_rows = list(db.scalars(_apply_shop_listing_filters(select(ShopListingMetric), scope, f)))
-    sku_tuples = db.execute(_apply_sku_filters(select(*_OVERVIEW_SKU_COLS), scope, f)).tuples().all()
+    conn = db.connection()
+    # 固定累加顺序，避免执行计划变化造成半分边界舍入漂移。
+    ship = ShipmentDailyMetric
+    recent = _apply_ship_filters(select(*_SHIP_LIGHT_COLS), scope, f, radar_min_date)
+    recent_tuples = conn.execute(recent.order_by(ship.biz_date, ship.operator_name, ship.id)).all()
+    filter_options = (_filter_options(db, scope, f.scope_profile, radar_min_date) if f.is_filtered()
+                      else _options_from_rows({(t[7], t[6], t[2], t[1]) for t in recent_tuples}))
+    listing = ShopListingMetric
+    listing_rows = conn.execute(_apply_shop_listing_filters(select(
+        listing.operator_name, listing.supervisor_name, listing.weekly_listing_actual,
+        listing.weekly_listing_target, listing.utilization_7d_pct, listing.is_zero_order_7d,
+    ), scope, f)).all()
 
     ct_q = select(ClearanceTargetProgress)
     if scope.display_names is not None:
@@ -411,11 +404,7 @@ def dashboard_overview(
 
     # 跨分桶、跨主管的订单分别在各自可见范围内合并盈亏。
     losses = visible_loss_lines(scope, f, min_date, latest_date)
-    normal = losses.where(LossOrderDetail.exempt_label == EXEMPT_NORMAL_LOSS)
-    _, total_loss_cny = order_loss_totals(db, losses)
-    normal_loss_cnt, normal_loss_total = order_loss_totals(db, normal)
-    sup_loss = grouped_order_losses(db, normal, LossOrderDetail.supervisor_name)
-    op_loss = grouped_order_losses(db, normal, LossOrderDetail.operator_name)
+    total_loss_cny, normal_loss_cnt, normal_loss_total, sup_loss, op_loss = overview_order_losses(db, losses)
 
     # 全量在库货盘 + 月度计提 + 周期/大小货结构（单遍纯元组计算）
     stock_val_raw = 0.0
@@ -429,6 +418,7 @@ def dashboard_overview(
     age_stats = [[0, 0, 0.0], [0, 0, 0.0], [0, 0, 0.0], [0, 0, 0.0]]
     tier_sku_stats: dict[str, list[Any]] = {}
 
+    sku_tuples = conn.execute(_apply_sku_filters(select(*_OVERVIEW_SKU_COLS), scope, f))
     for gtier, wh_t, ldays, ds, oa, pp, oit, lo, ucost, sval, is_acc in sku_tuples:
         sv = float(sval) if sval and sval > 0.0 else 0.0
         stock_val_raw += sv
@@ -463,7 +453,7 @@ def dashboard_overview(
     stock_val = round(stock_val_raw, 2)
     aging_180_val = round(aging_180_raw, 2)
     accrual_val = round(accrual_raw, 2)
-    sku_count_total = len(sku_tuples)
+    sku_count_total = sum(a[0] for a in age_stats)
 
     # 清仓进度 & 刊登活跃度
     ct_target = round(sum(c.target_value_cny for c in ct_rows), 2)
@@ -665,7 +655,7 @@ def dashboard_overview(
                 "online_margin_pct": _pct(sp["online_gp"], sp["rev"]),
                 "ad_rate_pct": _pct(sp["ad"], sp["rev"]),
                 "refund_rate_pct": _pct(sp["refund"], sp["rev"]),
-                "normal_loss_cny": sup_loss.get(sname, (0, 0.0))[1],
+                "normal_loss_cny": sup_loss.get(sname, 0.0),
                 "clearance_rate_pct": _pct(cc, ct),
                 "weekly_listing_rate_pct": _pct(la, lt),
                 "risk_count": risk_cnt_by_sup.get(sname, 0),
@@ -702,7 +692,7 @@ def dashboard_overview(
                 "normal_margin_pct": _pct(s.get("norm_gp", 0.0), s.get("norm_rev", 0.0)),
                 "ad_rate_pct": _pct(s.get("ad", 0.0), rev),
                 "refund_rate_pct": _pct(s.get("refund", 0.0), rev),
-                "loss_cny": op_loss.get(name, (0, 0.0))[1],
+                "loss_cny": op_loss.get(name, 0.0),
                 "clearance_target_cny": round(target, 2),
                 "clearance_consumed_cny": round(consumed, 2),
                 "clearance_rate_pct": c_rate,
@@ -794,6 +784,7 @@ def dashboard_shops(
     anchor_date: str | None = None,
     operator: str | None = None,
     exact_shop: str | None = None,
+    request: Request = None,
 ):
     """店铺经营与刊登动销宽表：合并 70 列核心财务 + Listing 四维统计 + 周刊登率 + 7 天利用率 + VN3pf"""
     scope = resolve_data_scope(db, user)
@@ -846,10 +837,12 @@ def dashboard_shops(
             open_shop_task.setdefault(name, (task_id, status))
     for row in filtered:
         row["active_task_id"], row["active_task_status"] = open_shop_task.get(row["shop_name"], (None, None))
-    return {
+    payload = {
         "items": filtered, "total": len(filtered), "scene": scene, "scene_counts": scene_counts,
         "data_scope": scope.to_dict(), "start_date": min_date, "end_date": end_date,
     }
+    # 宽表只含 JSON 标量，HTTP 直接编码，避免框架逐字段再转换一次。
+    return JSONResponse(payload) if request is not None else payload
 
 
 def _build_shop_summary(
@@ -879,8 +872,15 @@ def _build_shop_summary(
         ship.country, ship.platform, ship.goods_tier, ship.warehouse_type, ship.unit_name, ship.supervisor_name,
     ), scope, f, radar_min)
     recent_ship = db.connection().execute(drill(ships, ship).where(ship.biz_date <= end_date)).all()
-    listings = _apply_shop_listing_filters(select(ShopListingMetric), scope, f)
-    listing_rows = list(db.scalars(drill(listings, ShopListingMetric)))
+    listing = ShopListingMetric
+    listings = _apply_shop_listing_filters(select(
+        listing.shop_name, listing.country, listing.platform, listing.goods_tier, listing.warehouse_type,
+        listing.unit_name, listing.supervisor_name, listing.operator_name, listing.is_3pf, listing.is_vn3pf,
+        listing.open_days, listing.total_listings, listing.effective_listings, listing.hot_listings,
+        listing.new_listings_90d, listing.weekly_listing_target, listing.weekly_listing_actual,
+        listing.utilization_7d_pct, listing.is_zero_order_7d,
+    ), scope, f)
+    listing_rows = db.connection().execute(drill(listings, listing))
     normal = drill(visible_loss_lines(scope, f, min_date, end_date), LossOrderDetail).where(
         LossOrderDetail.exempt_label == EXEMPT_NORMAL_LOSS
     )
@@ -890,8 +890,7 @@ def _build_shop_summary(
     dates = sorted({row[0] for row in recent_ship})
     cur_date = anchor or (dates[-1] if dates else "")
     prev3_set = set([day for day in dates if day < cur_date][-3:])
-    shop_cur: dict[str, list[tuple[float, float]]] = {}
-    shop_prev: dict[str, list[tuple[float, float]]] = {}
+    shop_cur, shop_prev = {}, {}
     listing_by_shop = {l.shop_name: l for l in listing_rows}
     # 普通查询保留主档零单店，总览下钻只显示所选期间确有发货记录的店铺。
     metadata = {} if exact_shop else listing_by_shop.copy()
@@ -899,7 +898,7 @@ def _build_shop_summary(
     totals = {}
     ship_owners: dict[str, set[str]] = {}
     for row in recent_ship:
-        day, name, owner, orders, qty, rev, profit, online, ad, refund, *_ = row
+        day, name, owner, orders, qty, rev, profit, online, ad, refund = row[:10]
         if day == cur_date:
             shop_cur.setdefault(name, []).append((profit, rev))
         elif day in prev3_set:

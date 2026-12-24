@@ -7,8 +7,10 @@
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
+from itertools import groupby
 from typing import Any
 
 from sqlalchemy import BigInteger, case, cast, false, func, or_, select
@@ -92,10 +94,14 @@ def _apply_bucket_and_search(q, bucket_filter: str, kw: str, *, sqlite: bool):
     return q
 
 
+def _profit_micros():
+    # F01 保留到小数点后六位。按微元转整数后求和，汇总结束才舍入到分。
+    return cast(func.round(LossOrderDetail.gross_profit_cny * 1_000_000), BigInteger)
+
+
 def _order_loss_query(filtered, group=None, *, negative_only=False):
     """先在各自可见范围内按订单净额结算。同单跨组时不能直接累加各组亏损额。"""
-    # F01 保留到小数点后六位。按微元转整数后求和，汇总结束才舍入到分。
-    micros = cast(func.round(LossOrderDetail.gross_profit_cny * 1_000_000), BigInteger)
+    micros = _profit_micros()
     keys = (LossOrderDetail.order_id,) if group is None else (group, LossOrderDetail.order_id)
     orders = filtered.with_only_columns(*keys, func.sum(micros).label("net")).group_by(*keys).subquery()
     net = orders.c.net
@@ -120,6 +126,35 @@ def order_loss_totals(db: Session, filtered, *, negative_only: bool = False) -> 
 
 def grouped_order_losses(db: Session, filtered, group) -> dict[str, tuple[int, float]]:
     return {key: (count, _cny(micros)) for count, micros, key in db.execute(_order_loss_query(filtered, group))}
+
+
+def overview_order_losses(db: Session, filtered):
+    """一次读出订单、主管、运营的净额。同一订单跨组时，按各层自己的净额取亏损。"""
+    loss = LossOrderDetail
+    keys = loss.order_id, loss.supervisor_name, loss.operator_name
+    micros = _profit_micros()
+    normal = case((loss.exempt_label == EXEMPT_NORMAL_LOSS, micros))
+    query = filtered.with_only_columns(*keys, func.sum(micros), func.sum(normal)).group_by(*keys).order_by(*keys)
+    total = normal_total = normal_count = 0
+    supervisors, operators = defaultdict(int), defaultdict(int)
+    for _, lines in groupby(db.connection().execute(query), key=lambda row: row[0]):
+        net = 0
+        by_sup, by_op = defaultdict(int), defaultdict(int)
+        for _, sup, op, amount, normal_amount in lines:
+            net += amount
+            if normal_amount is not None:
+                by_sup[sup] += normal_amount
+                by_op[op] += normal_amount
+        total += max(0, -net)
+        if by_sup:
+            normal_count += 1
+            normal_total += max(0, -sum(by_sup.values()))
+            for name, amount in by_sup.items():
+                supervisors[name] += max(0, -amount)
+            for name, amount in by_op.items():
+                operators[name] += max(0, -amount)
+    return (_cny(total), normal_count, _cny(normal_total),
+            {k: _cny(v) for k, v in supervisors.items()}, {k: _cny(v) for k, v in operators.items()})
 
 
 def _serialize_loss_tuple(row: tuple[Any, ...]) -> dict[str, Any]:

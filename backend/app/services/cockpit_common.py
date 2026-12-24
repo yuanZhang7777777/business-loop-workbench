@@ -205,10 +205,11 @@ def lookup_dispatched_items(db: Session, ref_keys: list[str]) -> dict[str, int]:
 
 
 def _resolve_data_mode(db: Session, model) -> str:
-    origins = {
-        str(val)
-        for val in db.scalars(select(model.data_origin).distinct().limit(2)).all()
-    }
+    # 非空列的两个索引端点相同，才可认定为单一来源。
+    origins = set(db.execute(select(
+        select(func.min(model.data_origin)).scalar_subquery(),
+        select(func.max(model.data_origin)).scalar_subquery(),
+    )).one())
     # 空表、混合来源和未识别值均不能证明是已同步的经营数据。
     if origins == {"warehouse"} or origins == {"synthetic"}:
         return next(iter(origins))
