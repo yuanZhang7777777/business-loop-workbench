@@ -1,5 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type QueryFilters } from '@tanstack/react-query'
 import { Alert, Form, Input, Modal, Spin, message } from 'antd'
 import { insecureConnection } from './api/auth'
 import { apiFetch } from './api/client'
@@ -127,10 +127,8 @@ export default function App() {
 
   const notifyTodoChanged = useCallback(
     (createdIds?: number[]) => {
-      void queryClient.invalidateQueries({
-        predicate: ({ queryKey: [area, key, owner], state }) => {
-          // 部分明细页派单成功后已启动本页刷新，复用该请求。
-          if (createdIds && activePage !== 'perf.overview' && state.isInvalidated && state.fetchStatus === 'fetching') return false
+      const affected: QueryFilters = {
+        predicate: ({ queryKey: [area, key, owner] }) => {
           if (area === 'tasks') return owner === user?.id && key !== 'assignees'
           if (area === 'dashboard') {
             return owner === user?.id && [
@@ -139,9 +137,12 @@ export default function App() {
           }
           return (area === 'pallet' && (key === 'health' || key === 'repricing-exceptions'))
             || (area === 'losses' && key === 'unshipped-automation')
-            || (area === 'automation' && key === 'shipped-automation-items')
+            || (area === 'automation' && (key === 'shipped-automation-items' || key === 'shipped-automation'))
         },
-      })
+      }
+      // 首次加载尚无缓存时，单独 invalidate 会复用写入前的在途请求。
+      void queryClient.cancelQueries(affected)
+      void queryClient.invalidateQueries(affected)
       if (createdIds && createdIds.length > 0) {
         clearDeepLinkTaskId()
         setActiveTaskId(createdIds[0])
@@ -149,7 +150,7 @@ export default function App() {
         setDrawerOpen(true)
       }
     },
-    [queryClient, user?.id, activePage, clearDeepLinkTaskId],
+    [queryClient, user?.id, clearDeepLinkTaskId],
   )
 
   const handleJumpFromTodo = useCallback(

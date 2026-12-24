@@ -13,6 +13,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from itertools import groupby
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import BigInteger, case, cast, false, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -199,14 +200,18 @@ def get_dashboard_losses(
                "gross_profit_cny", "ad_fee_cny", "shipping_fee_cny", "refund_cny"}
     if sort_by not in allowed or sort_dir not in ("asc", "desc"):
         sort_by, sort_dir = "gross_profit_cny", "asc"
-    column = getattr(LossOrderDetail, sort_by)
-    empty = column.is_(None)
-    if sort_by in {"order_id", "sku", "shop_name", "biz_date"}:
-        empty = or_(empty, column == "")
     safe_page = max(1, int(page))
     safe_page_size = max(5, min(100, int(page_size)))
 
-    data_version = get_data_version(db)
+    for _ in range(3):
+        version = get_data_version(db)
+        result = _read_loss_page(db, scope, f, version, bucket_filter, kw, safe_page, safe_page_size, sort_by, sort_dir)
+        if version == get_data_version(db):
+            return result
+    raise HTTPException(503, "数据正在同步，请稍后刷新亏损明细")
+
+
+def _read_loss_page(db, scope, f, data_version, bucket_filter, kw, safe_page, safe_page_size, sort_by, sort_dir):
     stats_key = (
         "dashboard.losses",
         data_version,
@@ -227,6 +232,10 @@ def get_dashboard_losses(
             visible_loss_lines(scope, f, start, end), bucket_filter, kw,
             sqlite=db.get_bind().dialect.name == "sqlite",
         )
+        column = getattr(LossOrderDetail, sort_by)
+        empty = column.is_(None)
+        if sort_by in {"order_id", "sku", "shop_name", "biz_date"}:
+            empty = or_(empty, column == "")
         page_q = filtered.order_by(
             empty.asc(),
             column.desc() if sort_dir == "desc" else column.asc(),

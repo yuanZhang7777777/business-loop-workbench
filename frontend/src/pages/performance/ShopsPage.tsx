@@ -1,14 +1,12 @@
 import { byNumber, byText } from '../../utils/tableSort'
 import React, { useEffect, useMemo, useState } from 'react'
 import { CloseCircleOutlined, SearchOutlined, SendOutlined } from '@ant-design/icons'
-import { useQueryClient } from '@tanstack/react-query'
 import { Button, Input, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { formatWan } from '../../api/client'
 import { parseHashRoute } from '../../app/routes'
 import { formatCnyExact } from './cockpit/cockpitFormat'
-import { invalidateDashboardQueries, useDashboardMeta, useDashboardShops } from '../../api/hooks/useDashboard'
-import { invalidateTasksQueries } from '../../api/hooks/useTasks'
+import { useDashboardMeta, useDashboardShops } from '../../api/hooks/useDashboard'
 import type { WorkbenchPageProps } from '../../app/pageRegistry'
 import {
   CopyText,
@@ -42,7 +40,6 @@ export const ShopsPage: React.FC<WorkbenchPageProps> = ({
   onFreshnessUpdate,
 }) => {
   const { user } = useAuth()
-  const queryClient = useQueryClient()
   const { focus, clearFocus, resetFilters, filters, lockedSupervisor, navigate, getQueryParams } = useGlobalFilter()
   const isFocusedHere = focus?.page === 'perf.shops'
   const { params } = parseHashRoute(window.location.hash)
@@ -142,8 +139,6 @@ export const ShopsPage: React.FC<WorkbenchPageProps> = ({
 
   const handleDispatchDone = (itemIds: number[]) => {
     setSelectedKeys([])
-    invalidateDashboardQueries(queryClient)
-    invalidateTasksQueries(queryClient)
     onTaskCreated?.(itemIds)
   }
 

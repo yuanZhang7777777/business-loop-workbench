@@ -5,7 +5,7 @@ from sqlalchemy.sql.selectable import ScalarSelect
 
 from ..models import ExtensionRequest, LossOrderDetail, SkuPalletRecord, WorkItem
 from ..scope import DataScope
-from .response_cache import CLOSED_WORK_ITEM_STATUSES, get_task_version, scope_signature
+from .response_cache import CLOSED_WORK_ITEM_STATUSES, get_data_version, get_task_version, scope_signature
 from .singleflight import SingleFlight
 
 _DISPATCH_READS = SingleFlight()
@@ -76,25 +76,42 @@ def release_closed_task(db: Session, item_id: int) -> None:
     )
 
 
-def capture_task_links(db: Session, item_id: int) -> dict:
+def record_identity(row) -> list:
+    identity = [row.__tablename__, row.id, row.sku, row.country, row.shop_name, row.platform,
+                row.operator_name, row.supervisor_name, row.warehouse_type, row.goods_tier, row.inventory_bucket]
+    if isinstance(row, LossOrderDetail):
+        return [*identity, row.order_id, row.biz_date, row.scope_profile]
+    return [*identity, row.updated_at.isoformat()]
+
+
+def capture_task_links(db: Session, item_id: int, original=None) -> dict:
     """在持有任务锁时冻结本次闭环将释放的关联，避免撤销时误恢复历史记录。"""
+    def linked(model):
+        query = select(model).where(model.dispatched_item_id == item_id).with_for_update()
+        identities = (record_identity(row) for row in db.scalars(query.execution_options(populate_existing=True)))
+        return [identity for identity in identities if original is None or original == identity]
+
     return {
-        "sku_ids": list(db.scalars(select(SkuPalletRecord.id).where(
-            SkuPalletRecord.dispatched_item_id == item_id).with_for_update())),
-        "loss_ids": list(db.scalars(select(LossOrderDetail.id).where(
-            LossOrderDetail.dispatched_item_id == item_id).with_for_update())),
+        "sku_records": linked(SkuPalletRecord), "loss_records": linked(LossOrderDetail),
+        "warehouse_revision": str(get_data_version(db)[2]),
         "extension_ids": list(db.scalars(select(ExtensionRequest.id).where(
             ExtensionRequest.work_item_id == item_id, ExtensionRequest.status == "pending").with_for_update())),
     }
 
 
 def restore_task_links(db: Session, item_id: int, marker: dict) -> None:
-    for key, model in (("sku_ids", SkuPalletRecord), ("loss_ids", LossOrderDetail)):
-        ids = marker.get(key, [])
+    same_revision = marker.get("warehouse_revision") == str(get_data_version(db)[2])
+    for key, model in (("sku_records", SkuPalletRecord), ("loss_records", LossOrderDetail)):
+        records = {identity[1]: identity for identity in marker.get(key, [])} if same_revision else {}
+        ids = list(records)
         for start in range(0, len(ids), 900):
-            stmt = update(model).where(
+            query = select(model).where(
                 model.id.in_(ids[start:start + 900]), model.dispatched_item_id.is_(None)
-            ).values(dispatched_item_id=item_id)
+            ).with_for_update().execution_options(populate_existing=True)
+            valid = [r.id for r in db.scalars(query) if record_identity(r) == records[r.id]]
+            if not valid:
+                continue
+            stmt = update(model).where(model.id.in_(valid), model.dispatched_item_id.is_(None)).values(dispatched_item_id=item_id)
             if model is SkuPalletRecord:
                 stmt = stmt.values(updated_at=SkuPalletRecord.updated_at)
             db.execute(stmt)

@@ -128,10 +128,11 @@ export const PanelTrendPluginPage: React.FC<WorkbenchPageProps> = ({ onTaskCreat
       const margin = asNum(m.fin30dPreDeadMargin)
       const turnover = asNum(m.latestTurnover)
       const val = asNum(m.latestVal)
+      const seller = stripSellerSuffix(payload.seller)
       const assignee =
         user?.role === 'operator'
           ? user.display_name
-          : stripSellerSuffix(payload.seller) || stripSellerSuffix(payload.supervisor) || ''
+          : seller || stripSellerSuffix(payload.supervisor) || ''
       const countryCode = toCountryCode(payload.country)
       const countryLabel = (payload.country || countryCode || '未知站点').trim()
       const bizGroup = (payload.bizGroup || '').trim()
@@ -162,11 +163,11 @@ export const PanelTrendPluginPage: React.FC<WorkbenchPageProps> = ({ onTaskCreat
           note: advice ? `${context}；${advice}` : context,
           baseline_metric_label: negativeMargin ? '30日死库前利润率' : '在库周转 / 货值',
           baseline_metric_value: negativeMargin ? marginStr : `${turnoverStr} / ${valStr}`,
-          ref_key: buildSafeRefKey(`sku_panel:${dayStr}:${bizGroup || 'all'}:${payload.sku}:${countryCode || 'ALL'}`),
+          ref_key: buildSafeRefKey(`sku_panel:${dayStr}:${bizGroup || 'all'}:${payload.sku}:${countryCode || 'ALL'}:${seller}`),
           data_page: 'pallet.panel_trend',
           highlight_key: `${payload.sku}|${countryCode}`,
           extra: {
-            bizGroup, country: payload.country || '', loc, latestDay: dayStr,
+            seller, bizGroup, country: payload.country || '', loc, latestDay: dayStr,
             fin30dPreDeadMargin: margin, latestTurnover: turnover, latestVal: val,
           },
         },

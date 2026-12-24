@@ -4,6 +4,7 @@ import csv
 import io
 import json
 from datetime import date, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Annotated
 
@@ -44,8 +45,8 @@ from ..query_filters import (
 from ..scope import DataScope, resolve_data_scope
 from ..security import get_current_user, is_supervisor_plus, require_supervisor_plus
 from ..services.dashboard_sku_sort import sku_order, sort_skus
-from ..services.dispatch_guard import dispatch_record, link_dispatch_record
-from ..services.risk_metrics import RADAR_METRICS, freeze_risk
+from ..services.dispatch_guard import dispatch_record, link_dispatch_record, panel_owner
+from ..services.risk_metrics import RADAR_METRICS, freeze_risk, shop_margin
 from ..services.clearance_ledger import LEDGER_FIELDS, ledger_page as page_ledger, ledger_source
 from ..services.cockpit_common import parse_iso_date_or_422
 from ..services.dashboard_losses import (
@@ -60,7 +61,8 @@ from ..services.provisioning import (
     compute_sku_provision_tuple,
     evaluate_target_status,
 )
-from ..services.task_closure import refresh_dispatch_links
+from ..services.task_closure import record_identity, refresh_dispatch_links
+from ..services.user_offboarding import lock_organization
 from ..services.response_cache import (
     invalidate_tasks,
     filters_signature,
@@ -890,6 +892,7 @@ def _build_shop_summary(
     # 普通查询保留主档零单店，总览下钻只显示所选期间确有发货记录的店铺。
     metadata = {} if exact_shop else listing_by_shop.copy()
     zero = dict(order_cnt=0, shipped_qty=0, rev=0.0, dead_gp=0.0, online_gp=0.0, ad=0.0, refund=0.0)
+    zero.update(margin_profit=Decimal(0), margin_revenue=Decimal(0))
     totals = {}
     ship_owners: dict[str, set[str]] = {}
     for row in recent_ship:
@@ -910,6 +913,8 @@ def _build_shop_summary(
         s["shipped_qty"] += qty
         s["rev"] += rev
         s["dead_gp"] += profit
+        s["margin_profit"] += Decimal(str(profit))
+        s["margin_revenue"] += Decimal(str(rev))
         s["online_gp"] += online
         s["ad"] += ad
         s["refund"] += refund
@@ -945,7 +950,7 @@ def _build_shop_summary(
                 "revenue_cny": round(s["rev"], 2),
                 "aov_cny": round(s["rev"] / s["order_cnt"], 2) if s["order_cnt"] else 0.0,
                 "real_profit_cny": round(s["dead_gp"], 2),
-                "deadstock_margin_pct": _pct(round(s["dead_gp"], 2), round(s["rev"], 2)),
+                "deadstock_margin_pct": float(shop_margin(s["margin_profit"], s["margin_revenue"])),
                 "online_margin_pct": _pct(s["online_gp"], s["rev"]),
                 "margin_delta_3d_pp": m_delta,
                 "ad_rate_pct": _pct(s["ad"], s["rev"]),
@@ -1461,6 +1466,7 @@ def dispatch_from_dashboard(
                     detail=f"扩展信息 extra 序列化后超过 {MAX_EXTRA_BYTES} 字节上限，请精简后再派发",
                 )
 
+    user = lock_organization(db, user)
     scope = resolve_data_scope(db, user)
     now = utcnow()
     deadline_utc = bj_deadline_end_of_day(payload.deadline_days, base_utc=now)
@@ -1503,9 +1509,11 @@ def dispatch_from_dashboard(
         if scope.user_ids is not None and assignee.id not in scope.user_ids:
             raise HTTPException(status_code=403, detail=f"无权向本团队外成员「{assignee.display_name}」派单")
 
-        if ref_key.startswith("sku_panel:") or t.data_page == "pallet.panel_trend":
+        is_panel = ref_key.startswith("sku_panel:") or t.data_page == "pallet.panel_trend"
+        if is_panel:
             t.source_category = "inventory_alert"
-        record = dispatch_record(db, scope, t)
+            seller = panel_owner(db, scope, t, assignee)
+        record = dispatch_record(db, scope, t, assignee)
         if ref_key:
             biz_key = f"snap:{ref_key}"
             if biz_key in open_business_keys:
@@ -1522,6 +1530,10 @@ def dispatch_from_dashboard(
             "source_tab": payload.source_tab,
             "dispatched_by": user.display_name,
         }
+        if record is not None:
+            metrics_payload["_record_identity"] = record_identity(record)
+        if is_panel:
+            metrics_payload["_panel_owner"] = seller
         if ref_key:
             metrics_payload["ref_key"] = ref_key
         clean_data_page = (t.data_page or "").strip()

@@ -16,8 +16,7 @@ from ..portal_catalog import validate_real_url
 from ..config import load_settings
 from ..database import get_db
 from ..services.task_closure import pending_extension_clause
-from ..services.user_offboarding import handover_tasks, management_owners, validate_supervisor
-from ..services.routine_todos import lock_routines
+from ..services.user_offboarding import handover_tasks, lock_organization, management_owners, reroute_extension, validate_supervisor
 from ..services.response_cache import invalidate_all, invalidate_tasks
 from ..erp_matcher import resolve_erp_owner
 from ..models import (
@@ -164,10 +163,13 @@ def update_user_supervisor(
     actor: User = Depends(require_manager_or_admin),
     db: Session = Depends(get_db),
 ):
+    actor = require_manager_or_admin(lock_organization(db, actor))
     target = db.get(User, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="员工不存在")
     _check_account_target(actor, target)
+    if target.employment_status != "active":
+        raise HTTPException(400, "只能调整在职员工的直属主管")
     if payload.supervisor_id == target.id:
         raise HTTPException(status_code=400, detail="不能将员工设为自己的直属主管")
 
@@ -202,8 +204,7 @@ def update_user_supervisor(
         )
     )
     for ex in pending_exts:
-        ex.approver_id = payload.supervisor_id
-        ex.escalated_to_managers = payload.supervisor_id is None
+        reroute_extension(db, ex, db.get(WorkItem, ex.work_item_id), payload.supervisor_id)
 
     write_audit(
         db,
@@ -308,6 +309,7 @@ def deactivate_user(
     actor: User = Depends(require_manager_or_admin),
     db: Session = Depends(get_db),
 ):
+    actor = require_manager_or_admin(lock_organization(db, actor))
     target = db.get(User, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="员工不存在")
@@ -315,7 +317,6 @@ def deactivate_user(
     if target.id == actor.id:
         raise HTTPException(status_code=400, detail="不能停用当前登录账号")
 
-    lock_routines(db)
     counts = handover_tasks(db, target, payload.handover_to_user_id, actor)
     target.employment_status = payload.employment_status
     target.deactivated_at = utcnow()

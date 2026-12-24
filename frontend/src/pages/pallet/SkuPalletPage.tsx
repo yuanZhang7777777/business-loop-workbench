@@ -1,11 +1,9 @@
 import { useServerSort } from '../../utils/tableSort'
 import React, { useEffect, useMemo, useState } from 'react'
 import { CloseCircleOutlined, DownloadOutlined, SearchOutlined, SendOutlined } from '@ant-design/icons'
-import { useQueryClient } from '@tanstack/react-query'
 import { Button, Input, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { invalidateDashboardQueries, useDashboardMeta, useDashboardSkus } from '../../api/hooks/useDashboard'
-import { invalidateTasksQueries } from '../../api/hooks/useTasks'
+import { useDashboardMeta, useDashboardSkus } from '../../api/hooks/useDashboard'
 import type { WorkbenchPageProps } from '../../app/pageRegistry'
 import {
   CopyText,
@@ -61,7 +59,6 @@ export const SkuPalletPage: React.FC<WorkbenchPageProps> = ({
   onFreshnessUpdate,
 }) => {
   const { user } = useAuth()
-  const queryClient = useQueryClient()
   const { focus, clearFocus, resetFilters, getQueryParams, filters, lockedSupervisor } = useGlobalFilter()
   const isSupPlus = Boolean(user?.can_dispatch)
 
@@ -227,8 +224,6 @@ export const SkuPalletPage: React.FC<WorkbenchPageProps> = ({
 
   const handleDispatchDone = (itemIds: number[]) => {
     setSelectedKeys([])
-    invalidateDashboardQueries(queryClient)
-    invalidateTasksQueries(queryClient)
     onTaskCreated?.(itemIds)
   }
 

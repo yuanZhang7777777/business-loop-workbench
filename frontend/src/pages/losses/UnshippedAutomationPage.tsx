@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { CloseOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
-import { useQueryClient } from '@tanstack/react-query'
 import { Button, Input, Select, Space, Spin } from 'antd'
 import type { WorkbenchPageProps } from '../../app/pageRegistry'
 import { useUnshippedAutomation } from '../../api/hooks/useAutomation'
@@ -31,7 +30,6 @@ export const UnshippedAutomationPage: React.FC<WorkbenchPageProps> = ({
 }) => {
   const { user } = useAuth()
   const { lockedSupervisor, focus, clearFocus } = useGlobalFilter()
-  const queryClient = useQueryClient()
 
   const [selectedRunDay, setSelectedRunDay] = useState<string | undefined>(undefined)
   const [selectedShift, setSelectedShift] = useState<string | undefined>(undefined)
@@ -198,7 +196,6 @@ export const UnshippedAutomationPage: React.FC<WorkbenchPageProps> = ({
   }
 
   const handleDispatchDone = (itemIds: number[]) => {
-    queryClient.invalidateQueries({ queryKey: ['losses', 'unshipped-automation'] })
     onTaskCreated?.(itemIds)
   }
 

@@ -125,14 +125,14 @@ def lock_routines(db):
         db.scalar(select(User.id).order_by(User.id).limit(1).with_for_update())
 
 
-def accepted_versions(db, batches=None):
+def accepted_versions(db, batches=None, *, include_all_cards=False):
     if batches is None:
         batches = list(db.scalars(select(WorkBatch).where(WorkBatch.module_type == "daily_routine")))
     versions = {}
     for batch in batches:
         for category, version in json.loads(batch.summary_json).get("source_versions", {}).items():
             versions[category] = max(versions.get(category, []), version)
-    if not batches or any("source_versions" not in b.summary_json for b in batches):
+    if include_all_cards or not batches or any("source_versions" not in b.summary_json for b in batches):
         for row in db.execute(select(WorkItem.source_category, WorkItem.metrics_json, WorkItem.business_key)
                               .where(WorkItem.item_type == "daily_routine")):
             if day := routine_day(row):
@@ -167,10 +167,11 @@ def sync_daily_routine_todos(db: Session) -> int:
             continue
         counts, anchors, unmatched = _aggregate(db, active, inactive_ids, rows, extra, resolved)
         prefix = f"auto_routine:{day}:{category}:"
-        existing = {w.business_key: w for w in db.scalars(select(WorkItem).where(
+        existing = list(db.scalars(select(WorkItem).where(
             WorkItem.item_type == "daily_routine", WorkItem.source_category == category,
             WorkItem.status.notin_(CLOSED_WORK_ITEM_STATUSES) | WorkItem.business_key.startswith(prefix)
-        ).order_by(WorkItem.id).with_for_update().execution_options(populate_existing=True))}
+        ).order_by(WorkItem.id).with_for_update().execution_options(populate_existing=True)))
+        by_key = {w.business_key: w for w in existing if w.business_key.startswith(prefix)}
         batch = batches.get(day)
         if not batch:
             batch = WorkBatch(module_type="daily_routine", title=f"{day} 每日自动待办", batch_date=day)
@@ -181,7 +182,7 @@ def sync_daily_routine_todos(db: Session) -> int:
             summary = json.loads(batch.summary_json)
             summary.setdefault("source_versions", {})[category] = version
             batch.summary_json = json.dumps(summary, ensure_ascii=False)
-        for wi in existing.values():
+        for wi in existing:
             if wi.status in CLOSED_WORK_ITEM_STATUSES:
                 continue
             old_day = routine_day(wi)
@@ -195,7 +196,7 @@ def sync_daily_routine_todos(db: Session) -> int:
                 changed += 1
         for uid, count in counts.items():
             key = f"{prefix}u{uid}"
-            wi = existing.get(key)
+            wi = by_key.get(key)
             reopened = False
             if wi and wi.status in CLOSED_WORK_ITEM_STATUSES:
                 if wi.status != "failed_archived" or version <= previous or wi.note != "最新快照异常已清零自动完结":

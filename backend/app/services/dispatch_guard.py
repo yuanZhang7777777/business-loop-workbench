@@ -3,12 +3,26 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from ..erp_matcher import resolve_erp_owner
 from ..models import LossOrderDetail, SkuPalletRecord, WorkItem
 from ..scope import DataScope
 from .response_cache import CLOSED_WORK_ITEM_STATUSES
 
 
-def dispatch_record(db: Session, scope: DataScope, target):
+def panel_owner(db: Session, scope: DataScope, target, assignee) -> str:
+    # 旧客户端以原责任人定位。新客户端即使改派或销售员缺失也保留原始归属。
+    seller = (target.extra or {}).get("seller", assignee.display_name)
+    if not isinstance(seller, str) or not seller.strip():
+        return ""
+    match = resolve_erp_owner(db, seller)
+    if not match.user or match.match_rule == "prefix_match":
+        return ""
+    if scope.user_ids is not None and match.user.id not in scope.user_ids:
+        raise HTTPException(403, "货盘原销售员超出权限范围")
+    return match.user.display_name
+
+
+def dispatch_record(db: Session, scope: DataScope, target, assignee):
     sku_id, loss_id = target.sku_record_id, target.loss_order_id
     if sku_id is None and loss_id is None:
         return None
@@ -24,8 +38,12 @@ def dispatch_record(db: Session, scope: DataScope, target):
     if target.platform:
         query = query.where(model.platform == target.platform)
     extra = target.extra or {}
-    if isinstance(extra.get("record_owner"), str):
-        query = query.where(model.operator_name == extra["record_owner"])
+    owner = extra.get("record_owner", assignee.display_name)
+    if not isinstance(owner, str) or not owner.strip():
+        raise conflict
+    if owner != assignee.display_name and (extra.get("record_reassigned") is not True or scope.level not in {"team", "all"}):
+        raise conflict
+    query = query.where(model.operator_name == owner)
     if loss_id is not None:
         if target.source_category != "loss_order" or not target.highlight_key:
             raise conflict

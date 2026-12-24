@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from ..models import ShipmentDailyMetric, SkuDailySaleMetric
+from ..models import ShipmentDailyMetric, SkuDailySaleMetric, SkuPalletRecord
 from ..query_filters import DashboardFilters, apply_ship_filters
 from ..scope import DataScope
 from .cockpit_common import CockpitFilters, apply_cockpit_filters
@@ -45,11 +45,41 @@ def freeze_risk(target, scope, day):
     return {"risk": risk, "_scope_names": sorted(scope.display_names) if scope.display_names is not None else None}
 
 
+def shop_margin(profit: Decimal, revenue: Decimal) -> Decimal:
+    return (profit * 100 / revenue).quantize(Decimal("0.01")) if revenue else Decimal(0)
+
+
 def compare_metric(current: Decimal, base: Decimal, higher: bool):
     delta = (current - base) if higher else (base - current)
     if abs(delta) <= abs(base) * Decimal("0.01"):
         return "unchanged"
     return "improved" if delta > 0 else "worsened"
+
+
+_COUNTRY_ALIASES = (
+    {"ph", "菲律宾"}, {"th", "泰国"}, {"my", "马来西亚"},
+    {"vn", "越南"}, {"br", "巴西"}, {"id", "印尼", "印度尼西亚"}, {"sg", "新加坡"},
+)
+
+
+def country_match(a: str, b: str) -> bool:
+    la, lb = (a or "").strip().lower(), (b or "").strip().lower()
+    return bool(la and lb and (la == lb or any(la in g and lb in g for g in _COUNTRY_ALIASES)))
+
+
+def find_panel_record(db, wi, owner, *, legacy: bool):
+    if not isinstance(owner, str) or not owner.strip() or not wi.country:
+        return None
+    # 旧卡缺少销售员字段，仅凭原责任人不能推定改派前归属，必须有原店铺且只匹配一行。
+    if legacy and not wi.shop_name:
+        return None
+    query = select(SkuPalletRecord).where(SkuPalletRecord.sku == wi.sku)
+    if not legacy:
+        query = query.where(SkuPalletRecord.operator_name == owner)
+    if wi.shop_name:
+        query = query.where(SkuPalletRecord.shop_name == wi.shop_name)
+    matches = [r for r in db.scalars(query) if country_match(r.country, wi.country)]
+    return matches[0] if len(matches) == 1 and matches[0].operator_name == owner else None
 
 
 def evaluate_panel_margin(rec, margin, day):
@@ -116,7 +146,7 @@ def evaluate_risk(db, wi, day):
         revenue = sum(Decimal(str(r)) for _, r, _ in rows)
         if revenue <= 0:
             return None
-        value = value * 100 / revenue
+        value = shop_margin(value, revenue) if key == "deadstock_margin" else value * 100 / revenue
     value = value.quantize(Decimal("0.01"))
     current = f"¥{value:,.2f}" if amount else f"{value:.2f}%"
     status = compare_metric(value, base, risk["direction"] == "higher_better")

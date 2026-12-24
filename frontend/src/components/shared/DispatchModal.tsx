@@ -78,7 +78,8 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({
         data_page: t.data_page || sourceTab,
         highlight_key: t.highlight_key || '',
         extra: t.sku_record_id != null || t.loss_order_id != null
-          ? { ...t.extra, record_owner: t.assignee_name } : t.extra,
+          ? { ...t.extra, record_owner: t.extra?.record_owner ?? t.assignee_name, record_reassigned: resolvedAssignee !== t.assignee_name }
+          : t.extra,
       }
     })
 

@@ -1,5 +1,5 @@
 import { byNumber, byText, byDate } from '../../utils/tableSort'
-import { useQueries, useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQueryClient, type QueryFilters } from '@tanstack/react-query'
 import React, { useEffect, useState } from 'react'
 import {
   CloudServerOutlined,
@@ -123,6 +123,14 @@ export const AdminSettingsPage: React.FC<WorkbenchPageProps> = () => {
   const notifPolicy = settings.data?.notification_policy
   const healthData: AdminSyncHealthResponse | undefined = health.data
   const loadAll = () => queryClient.invalidateQueries({ queryKey: ['admin-settings', user?.id] })
+  const reloadOrganization = () => {
+    const affected: QueryFilters = {
+      predicate: ({ queryKey: [area] }) =>
+        ['admin-settings', 'tasks', 'dashboard', 'plugins', 'pallet', 'losses', 'automation'].includes(String(area)),
+    }
+    void queryClient.cancelQueries(affected)
+    return queryClient.invalidateQueries(affected)
+  }
   const missing = (...parts: typeof resources) => {
     if (parts.every((q) => q.data)) return null
     if (parts.some((q) => q.isPending)) return <Skeleton active />
@@ -164,7 +172,7 @@ export const AdminSettingsPage: React.FC<WorkbenchPageProps> = () => {
         body: { supervisor_id: supervisorId },
       })
       message.success(`直属主管已更新${res.migrated_tasks ? `（同步迁移 ${res.migrated_tasks} 件在途待办）` : ''}`)
-      loadAll()
+      void reloadOrganization()
     } catch (e: any) {
       message.error(e.message || '更新失败')
     }
@@ -631,7 +639,7 @@ export const AdminSettingsPage: React.FC<WorkbenchPageProps> = () => {
         departments={orgData.departments || []}
         assignableSupervisors={orgData.assignable_supervisors || []}
         onClose={() => setCreateUserOpen(false)}
-        onSuccess={loadAll}
+        onSuccess={reloadOrganization}
       />
 
       <EditUserModal
@@ -640,7 +648,7 @@ export const AdminSettingsPage: React.FC<WorkbenchPageProps> = () => {
         departments={orgData.departments || []}
         assignableSupervisors={orgData.assignable_supervisors || []}
         onClose={() => setEditUserTarget(null)}
-        onSuccess={loadAll}
+        onSuccess={reloadOrganization}
       />
 
       <TempPasswordResultModal result={resetResult} onClose={() => setResetResult(null)} />
@@ -649,7 +657,7 @@ export const AdminSettingsPage: React.FC<WorkbenchPageProps> = () => {
         target={deactTarget}
         users={orgData.users || []}
         onClose={() => setDeactTarget(null)}
-        onSuccess={loadAll}
+        onSuccess={reloadOrganization}
       />
 
       <Modal title={`认领异常店铺：${resolveTarget?.shop_name}`} open={Boolean(resolveTarget)} onCancel={() => setResolveTarget(null)} onOk={handleResolveAnomaly}>

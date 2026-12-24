@@ -16,7 +16,7 @@ from ..database import build_engine
 from ..models import NotificationLog, SystemSetting, User, WorkItem, utcnow
 from ..notifications import DAILY_DIGEST_TITLE_PREFIX, SYNC_ALERT_TITLE_PREFIX
 from ..time_utils import BJ_TZ, bj_today
-from .routine_todos import routine_day, sync_daily_routine_todos
+from .routine_todos import accepted_versions, routine_day, sync_daily_routine_todos
 
 if TYPE_CHECKING:
     from .dingtalk_dispatcher import DingTalkClient
@@ -74,6 +74,7 @@ def enqueue_daily_digest(
 
     # 汇总不使用浮窗的短时缓存。同步失败时停止入队，避免发出旧日重复催办。
     sync_daily_routine_todos(db)
+    versions = accepted_versions(db, include_all_cards=True)
     day_start_utc = datetime.combine(today_bj, dt_time(0, 0, 0), tzinfo=BJ_TZ).astimezone(timezone.utc).replace(tzinfo=None)
     day_end_utc = day_start_utc + timedelta(days=1)
     now_utc = utcnow()
@@ -92,7 +93,10 @@ def enqueue_daily_digest(
     # 源不可用时不改卡片，历史叠加的同类自动卡也只催最新业务日。
     latest_daily = {}
     for wi in open_items:
-        if wi.item_type == "daily_routine" and (day := routine_day(wi)):
+        if wi.item_type == "daily_routine":
+            day = routine_day(wi)
+            if not day or day < versions.get(wi.source_category, [""])[0]:
+                continue
             key = (wi.assignee_id, wi.source_category)
             if key not in latest_daily or day > latest_daily[key][0]:
                 latest_daily[key] = (day, wi)

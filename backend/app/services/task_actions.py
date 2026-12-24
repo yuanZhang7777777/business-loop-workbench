@@ -200,7 +200,7 @@ def _execute(db: Session, user: User, scope: DataScope, item_id: int, action: st
         marker = {"actor": user.id, "day": bj_today().isoformat(),
                   "previous_note": wi.note, "previous_status": wi.status}
         if direct:
-            marker.update(capture_task_links(db, wi.id))
+            marker.update(capture_task_links(db, wi.id, metrics.get("_record_identity")))
             marker["previous_effect"] = [wi.effect_status, wi.current_metric_value, wi.effect_summary]
             marker["verified_effect_day"] = metrics.get("verified_effect_day")
         metrics["_quick_done"] = marker

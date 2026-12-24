@@ -11,8 +11,9 @@ from sqlalchemy.orm import Session
 
 from ..audit import write_audit
 from ..database import get_db
+from ..services.response_cache import invalidate_all
 from ..services.task_closure import pending_extension_clause
-from ..services.user_offboarding import validate_supervisor
+from ..services.user_offboarding import lock_organization, reroute_extension, validate_supervisor
 from ..models import (
     Department,
     ExtensionRequest,
@@ -203,6 +204,7 @@ def create_org_user(
     db: Session = Depends(get_db),
 ):
     """新建在职员工账号并生成初始临时密码（§5.34 / D0-01：默认姓名拼音首字母小写+123456，可选10位强随机）。"""
+    actor = require_manager_or_admin(lock_organization(db, actor))
     if payload.role == "admin" and actor.role != "admin":
         raise HTTPException(status_code=403, detail="仅系统管理员可创建系统管理员账号")
 
@@ -274,6 +276,7 @@ def create_org_user(
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="员工账号、钉钉 UserID 或 ERP 别名存在并发冲突，请刷新后重试")
+    invalidate_all()
     return {
         "ok": True,
         "user": _serialize_org_user(db, user),
@@ -386,6 +389,7 @@ def update_org_user(
     db: Session = Depends(get_db),
 ):
     """编辑员工角色、部门、直属主管、职位、钉钉 UserID、ERP 别名与备注（§5.34，禁止修改姓名）。"""
+    actor = require_manager_or_admin(lock_organization(db, actor))
     target = db.get(User, user_id)
     if target is None:
         raise HTTPException(status_code=404, detail="员工不存在")
@@ -414,6 +418,8 @@ def update_org_user(
             raise HTTPException(status_code=400, detail="目标部门不存在")
 
     if "supervisor_id" in fields:
+        if target.employment_status != "active":
+            raise HTTPException(400, "只能调整在职员工的直属主管")
         if payload.supervisor_id == target.id:
             raise HTTPException(status_code=400, detail="不能将员工设为自己的直属主管")
         if payload.supervisor_id is not None:
@@ -475,8 +481,7 @@ def update_org_user(
             )
         )
         for ex in pending_exts:
-            ex.approver_id = new_sup
-            ex.escalated_to_managers = new_sup is None
+            reroute_extension(db, ex, db.get(WorkItem, ex.work_item_id), new_sup)
 
         changed["supervisor_id"] = {
             "from": old_sup,
@@ -524,6 +529,7 @@ def update_org_user(
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="钉钉 UserID 或 ERP 别名存在并发冲突，请刷新后重试")
+    invalidate_all()
     return {
         "ok": True,
         "user": _serialize_org_user(db, target),

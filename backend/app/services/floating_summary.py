@@ -9,8 +9,8 @@ from .response_cache import CLOSED_WORK_ITEM_STATUSES
 from .task_actions import can_verify
 
 
-def can_decide(ex: ExtensionRequest, user: User) -> bool:
-    return (ex.status == "pending" and is_supervisor_plus(user) and ex.applicant_id != user.id
+def can_decide(ex: ExtensionRequest, user: User, wi: WorkItem) -> bool:
+    return (ex.status == "pending" and is_supervisor_plus(user) and user.id not in (ex.applicant_id, wi.assignee_id)
             and (is_manager_or_admin(user) or ex.approver_id == user.id))
 
 
@@ -59,6 +59,7 @@ def floating_extensions(db: Session, user: User, items: list[WorkItem]):
         return pending_ids, [], {}, 0
     query = select(ex, WorkItem, func.count().over()).join(WorkItem, WorkItem.id == ex.work_item_id).where(
         ex.status == "pending", ex.applicant_id != user.id, WorkItem.status.not_in(CLOSED_WORK_ITEM_STATUSES),
+        or_(WorkItem.assignee_id.is_(None), WorkItem.assignee_id != user.id),
     )
     if not is_manager_or_admin(user):
         query = query.where(ex.approver_id == user.id)

@@ -29,6 +29,7 @@ from ..services.response_cache import CLOSED_WORK_ITEM_STATUSES, invalidate_task
 from ..services.routine_todos import accepted_versions, refresh_routine_todos, routine_day
 from ..services.task_actions import action_flags, batch_action, can_verify, single_action, today_progress
 from ..services.task_closure import lock_work_item
+from ..services.user_offboarding import extension_approver, lock_organization
 from ..services.floating_summary import can_decide, floating_extensions, floating_items
 from ..time_utils import bj_deadline_end_of_day, bj_today
 
@@ -276,6 +277,8 @@ def _serialize_item(
     flags = action_flags(w, current_user, metrics, creator)
     metrics.pop("_quick_done", None)
     metrics.pop("_scope_names", None)
+    metrics.pop("_record_identity", None)
+    metrics.pop("_panel_owner", None)
     if flags["is_daily_routine"]:
         metrics["routine_date"] = routine_day(w)
         if routine_versions and metrics["routine_date"] < routine_versions.get(w.source_category, [""])[0]:
@@ -341,7 +344,7 @@ def _serialize_extension(ex: ExtensionRequest, wi_map: dict[int, WorkItem], user
         "reason": ex.reason,
         "status": status,
         "decision_note": ex.decision_note,
-        "can_decide": status == "pending" and can_decide(ex, current_user),
+        "can_decide": status == "pending" and can_decide(ex, current_user, wi),
         "created_at": iso_utc(ex.created_at),
         "decided_at": iso_utc(ex.decided_at),
     }
@@ -577,6 +580,7 @@ def quick_create_task(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    user = lock_organization(db, user)
     scope = resolve_data_scope(db, user)
     now = utcnow()
     target_name = payload.assignee_name.strip() or user.display_name
@@ -681,6 +685,7 @@ def paste_split_tasks(
     user: User = Depends(require_supervisor_plus),
     db: Session = Depends(get_db),
 ):
+    user = require_supervisor_plus(lock_organization(db, user))
     scope = resolve_data_scope(db, user)
     now = utcnow()
     deadline_utc = bj_deadline_end_of_day(payload.deadline_days, base_utc=now)
@@ -842,9 +847,7 @@ def create_extension(
     base_dt = max(wi.deadline_at or utcnow(), utcnow())
     new_dt = bj_deadline_end_of_day(payload.extra_days, base_utc=base_dt)
 
-    approver_id = wi.supervisor_id or user.supervisor_id
-    if approver_id == user.id:
-        approver_id = user.supervisor_id if user.supervisor_id != user.id else None
+    approver_id = extension_approver(db, wi, user.id, [wi.supervisor_id, user.supervisor_id])
     escalated = approver_id is None
 
     ext = ExtensionRequest(
@@ -883,7 +886,7 @@ def create_extension(
     else:
         managers = list(db.scalars(select(User).where(User.role == "manager", User.employment_status == "active")))
         for mgr in managers:
-            if mgr.id != user.id:
+            if mgr.id not in (user.id, wi.assignee_id):
                 queue_notification(
                     db,
                     channel="hermes_bot_dm",
@@ -917,10 +920,10 @@ def decide_extension(
     ext = db.get(ExtensionRequest, ext_id, populate_existing=True)
     if not ext or ext.status != "pending":
         raise HTTPException(status_code=404, detail="待审批延期申请不存在或已处理")
-    if not can_decide(ext, user):
-        raise HTTPException(403, "不能审批本人提交的延期申请" if ext.applicant_id == user.id else "仅指定审批人或管理层可审批")
     if not wi or wi.status in CLOSED_WORK_ITEM_STATUSES:
         raise HTTPException(status_code=409, detail="待办已完结，延期申请已失效")
+    if not can_decide(ext, user, wi):
+        raise HTTPException(403, "仅非申请人、非责任人的指定审批人或管理层可审批")
 
     ext.status = payload.decision
     ext.decided_by = user.id
