@@ -274,6 +274,84 @@ def _login(client: TestClient, login_name: str) -> None:
     assert r.status_code == 200, r.text
 
 
+@pytest.mark.parametrize("mode", ["same", "distinct", "failure", "parse_failure"])
+def test_concurrent_scope_builds(plugin_env, monkeypatch, mode):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Lock
+    from time import sleep
+
+    from app.config import load_settings
+    from app.scope import DataScope
+    from app.services import sku_panel_plugin as panel
+
+    cfg = load_settings()
+    sessions = plugin_env["Sess"]
+    start, lock = Barrier(10), Lock()
+    running = peak = slices = parses = 0
+    original_slice, original_parse = panel.slice_scwp_dataset, panel.parse_scwp
+
+    def parse(raw):
+        nonlocal parses
+        with lock:
+            parses += 1
+        sleep(0.05)
+        if mode == "parse_failure":
+            raise ValueError("synthetic parse")
+        return original_parse(raw)
+
+    def build(*args):
+        nonlocal running, peak, slices
+        with lock:
+            slices += 1
+            running += 1
+            peak = max(peak, running)
+        try:
+            sleep(0.05)
+            if mode == "failure":
+                raise ValueError("synthetic slice")
+            return original_slice(*args)
+        finally:
+            with lock:
+                running -= 1
+
+    def run(i, wait=True):
+        names = {"运营甲" if i % 2 == 0 else "运营乙", f"SYN-{i}"}
+        scope = DataScope("self", "合成", "合成", set(), names, 1, 0)
+        with sessions() as db:
+            if wait:
+                start.wait(timeout=10)
+            base = panel._load_base_meta(cfg.sku_panel_web_data_dir)
+            return panel._get_or_build_scoped_bundle(db, scope, base, cfg)
+
+    monkeypatch.setattr(panel, "parse_scwp", parse)
+    monkeypatch.setattr(panel, "slice_scwp_dataset", build)
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        jobs = [pool.submit(run, i if mode == "distinct" else 0) for i in range(10)]
+        for i, job in enumerate(jobs):
+            if mode in ("failure", "parse_failure"):
+                with pytest.raises(ValueError, match="synthetic"):
+                    job.result(timeout=10)
+            else:
+                result = job.result(timeout=10)
+                sku = "SYN-SKU-003" if mode == "distinct" and i % 2 else "SYN-SKU-001"
+                assert parse_scwp(result.core_raw)["sections"]["sku"] == [sku]
+    print(mode, "parses", parses, "slices", slices, "peak", peak)
+    assert parses == (1 if mode == "parse_failure" else 3)  # core / trend / finance 各一次
+    assert slices == {"same": 1, "failure": 1, "parse_failure": 0, "distinct": 10}[mode]
+    assert peak <= 2
+    if mode in ("failure", "parse_failure"):
+        assert panel.get_sku_panel_cache_stats()["slice_entries"] == 0
+        monkeypatch.setattr(panel, "parse_scwp", original_parse)
+        monkeypatch.setattr(panel, "slice_scwp_dataset", original_slice)
+        assert run(0, wait=False).row_count == 1
+        assert panel._BUILD_SLOTS.acquire(blocking=False)
+        try:
+            assert panel._BUILD_SLOTS.acquire(blocking=False)
+            panel._BUILD_SLOTS.release()
+        finally:
+            panel._BUILD_SLOTS.release()
+
+
 def test_unauthenticated_and_manager_admin_views(plugin_env):
     client, tmp_path, built = plugin_env["client"], plugin_env["tmp_path"], plugin_env["built"]
 

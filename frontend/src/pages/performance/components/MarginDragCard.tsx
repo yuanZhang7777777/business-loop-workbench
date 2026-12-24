@@ -5,6 +5,7 @@ import { Button, Card, Space, Table, Tag } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { formatWan } from '../../../api/client'
 import { EmptyState } from '../../../components/shared'
+import { useAuth } from '../../../context/AuthContext'
 import type { MarginDragItem, MarginDragRanking } from '../../../types/dashboard'
 import type { DispatchDraft } from '../../../types/navigation'
 import { COUNTRY_CN, formatCurrency, formatSignedPp } from '../../../utils/format'
@@ -26,6 +27,7 @@ export const MarginDragCard: React.FC<MarginDragCardProps> = ({
   onLockSupervisor,
   onDispatch,
 }) => {
+  const { user } = useAuth()
   const items = (ranking?.items || []).slice().sort((a, b) => a.delta_profit_cny - b.delta_profit_cny)
 
   const columns: ColumnsType<MarginDragItem> = [
@@ -133,14 +135,15 @@ export const MarginDragCard: React.FC<MarginDragCardProps> = ({
               onClick={() =>
                 onDispatch([
                   {
-                    assignee_name: r.supervisor_name,
+                    assignee_name: isSupPlus ? r.supervisor_name : user?.display_name || '',
                     title: `【毛利拖累】核查 ${r.supervisor_name} ${r.platform} ${COUNTRY_CN[r.country] || r.country} 上线毛利下滑（${r.main_driver || '费率波动'}）`,
                     source_category: 'risk_alert',
                     country: r.country,
                     platform: r.platform,
                     baseline_metric_label: 'Δ上线毛利额',
                     baseline_metric_value: `${formatCurrency(r.delta_profit_cny)}（毛利率 ${r.margin_latest_pct.toFixed(1)}%）`,
-                    ref_key: `margin_drag:${r.supervisor_name}:${r.platform}:${r.country}`,
+                    ref_key: `margin_drag:${r.supervisor_name}:${r.platform}:${r.country}${isSupPlus ? '' : ':u' + user?.id}`,
+                    extra: { board: 'margin_drag', supervisor: r.supervisor_name },
                     data_page: 'perf.overview',
                     highlight_key: r.supervisor_name,
                   },

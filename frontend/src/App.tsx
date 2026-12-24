@@ -1,10 +1,9 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type QueryFilters } from '@tanstack/react-query'
 import { Alert, Form, Input, Modal, Spin, message } from 'antd'
 import { insecureConnection } from './api/auth'
 import { apiFetch } from './api/client'
-import { invalidateDashboardQueries } from './api/hooks/useDashboard'
-import { invalidateTasksQueries, useFloatingTodoSummary } from './api/hooks/useTasks'
+import { useFloatingTodoSummary } from './api/hooks/useTasks'
 import { PAGE_COMPONENTS } from './app/pageRegistry'
 import { isPageKey, mapLegacyTabToPage } from './app/routes'
 import { AppLayout } from './components/AppLayout'
@@ -61,7 +60,6 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [activeTaskId, setActiveTaskId] = useState<number | null>(null)
   const [taskFocusTick, setTaskFocusTick] = useState(0)
-  const [todoRefreshTick, setTodoRefreshTick] = useState(0)
   const [freshness, setFreshness] = useState<DataFreshnessInfo | null>(null)
   const [guideOpen, setGuideOpen] = useState(false)
 
@@ -129,10 +127,22 @@ export default function App() {
 
   const notifyTodoChanged = useCallback(
     (createdIds?: number[]) => {
-      setTodoRefreshTick((t) => t + 1)
-      invalidateTasksQueries(queryClient)
-      invalidateDashboardQueries(queryClient)
-      refetchTodoSummary()
+      const affected: QueryFilters = {
+        predicate: ({ queryKey: [area, key, owner] }) => {
+          if (area === 'tasks') return owner === user?.id && key !== 'assignees'
+          if (area === 'dashboard') {
+            return owner === user?.id && [
+              'shops', 'skus', 'losses', 'cockpit/insights', 'cockpit/refund-skus', 'cockpit/heatmap',
+            ].includes(String(key))
+          }
+          return (area === 'pallet' && (key === 'health' || key === 'repricing-exceptions'))
+            || (area === 'losses' && key === 'unshipped-automation')
+            || (area === 'automation' && (key === 'shipped-automation-items' || key === 'shipped-automation'))
+        },
+      }
+      // 首次加载尚无缓存时，单独 invalidate 会复用写入前的在途请求。
+      void queryClient.cancelQueries(affected)
+      void queryClient.invalidateQueries(affected)
       if (createdIds && createdIds.length > 0) {
         clearDeepLinkTaskId()
         setActiveTaskId(createdIds[0])
@@ -140,7 +150,7 @@ export default function App() {
         setDrawerOpen(true)
       }
     },
-    [queryClient, refetchTodoSummary, clearDeepLinkTaskId],
+    [queryClient, user?.id, clearDeepLinkTaskId],
   )
 
   const handleJumpFromTodo = useCallback(
@@ -257,7 +267,6 @@ export default function App() {
               onFocusTask={handleFocusTaskInDrawer}
               onFreshnessUpdate={setFreshness}
               onJumpToData={handleJumpFromTodo}
-              refreshTick={todoRefreshTick}
               initialSubtab={activePage === 'tasks.review' ? 'review' : 'items'}
             />
           </Suspense>

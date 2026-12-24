@@ -183,7 +183,6 @@ export const RepricingTrackingPage: React.FC<WorkbenchPageProps> = ({
   }
 
   const handleDispatchDone = (itemIds: number[]) => {
-    queryClient.invalidateQueries({ queryKey: ['pallet', 'repricing-exceptions'] })
     onTaskCreated?.(itemIds)
   }
 

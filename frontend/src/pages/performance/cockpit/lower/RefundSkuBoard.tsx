@@ -197,7 +197,7 @@ export const RefundSkuBoard: React.FC<RefundSkuBoardProps> = ({
       ref_key: row.row_key,
       data_page: 'perf.overview',
       highlight_key: row.row_key,
-      baseline_metric_label: '退款率',
+      baseline_metric_label: row.refund_rate_pct === null ? '退款金额' : '退款率',
       baseline_metric_value:
         row.refund_rate_pct === null
           ? `纯退款 ${formatCnyExact(row.refund_cny)}`

@@ -9,6 +9,11 @@ from .response_cache import CLOSED_WORK_ITEM_STATUSES
 from .task_actions import can_verify
 
 
+def can_decide(ex: ExtensionRequest, user: User, wi: WorkItem) -> bool:
+    return (ex.status == "pending" and is_supervisor_plus(user) and user.id not in (ex.applicant_id, wi.assignee_id)
+            and (is_manager_or_admin(user) or ex.approver_id == user.id))
+
+
 def floating_items(db: Session, user: User, scope: DataScope, now, cap: int):
     wi = WorkItem
     mine = (wi.assignee_id == user.id) & wi.status.in_(("pending", "in_progress", "returned"))
@@ -22,8 +27,10 @@ def floating_items(db: Session, user: User, scope: DataScope, now, cap: int):
     personal = (wi.status == "submitted") & (wi.assignee_id == user.id) & (wi.item_type == "adhoc_task")
     visible = [wi.status.not_in(CLOSED_WORK_ITEM_STATUSES)]
     if scope.user_ids is not None:
+        # 原责任人只用于无账号的历史单。交接后以现责任人权限为准，按卡片主键回查。
+        unassigned_name = case((wi.assignee_id.is_(None), wi.original_assignee_name))
         visible.append(or_(wi.assignee_id.in_(scope.user_ids), wi.supervisor_id.in_(scope.user_ids),
-                           wi.original_assignee_name.in_(scope.display_names or ())))
+                           unassigned_name.in_(scope.display_names or ())))
     query = select(
         wi.id, wi.status, wi.assignee_id, wi.supervisor_id, wi.item_type,
         case((personal, creator)).label("creator"), mine.label("mine"),
@@ -52,6 +59,7 @@ def floating_extensions(db: Session, user: User, items: list[WorkItem]):
         return pending_ids, [], {}, 0
     query = select(ex, WorkItem, func.count().over()).join(WorkItem, WorkItem.id == ex.work_item_id).where(
         ex.status == "pending", ex.applicant_id != user.id, WorkItem.status.not_in(CLOSED_WORK_ITEM_STATUSES),
+        or_(WorkItem.assignee_id.is_(None), WorkItem.assignee_id != user.id),
     )
     if not is_manager_or_admin(user):
         query = query.where(ex.approver_id == user.id)

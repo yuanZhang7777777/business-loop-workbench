@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { CloseOutlined, ReloadOutlined } from '@ant-design/icons'
-import { useQueryClient } from '@tanstack/react-query'
 import { Button, Space, Spin } from 'antd'
 import type { WorkbenchPageProps } from '../../app/pageRegistry'
 import { usePalletHealth } from '../../api/hooks/usePallet'
@@ -48,7 +47,6 @@ export const PalletHealthPage: React.FC<WorkbenchPageProps> = ({
     focus,
     clearFocus,
   } = useGlobalFilter()
-  const queryClient = useQueryClient()
 
   const { data, isLoading, isFetching, isError, error, refetch } = usePalletHealth({
     preTop: 20,
@@ -184,6 +182,7 @@ export const PalletHealthPage: React.FC<WorkbenchPageProps> = ({
       baseline_metric_value: formatCnyExact(r.projected_prov_amount_cny, 2),
       note: `上架 ${r.listing_days} 天（距60天门槛还剩 ${r.days_to_threshold} 天），单销 ${r.daily_sales.toFixed(2)}，海外在库 ${r.overseas_onhand_qty} 件，保留 ${r.retain_qty.toFixed(1)} 件（${r.retain_days}天档），请抓紧提销或降价去化。`,
       extra: {
+        record_owner: r.operator_name,
         sku: r.sku,
         country: r.country,
         listing_days: r.listing_days,
@@ -196,7 +195,6 @@ export const PalletHealthPage: React.FC<WorkbenchPageProps> = ({
   }
 
   const handleDispatchDone = (itemIds: number[]) => {
-    queryClient.invalidateQueries({ queryKey: ['pallet', 'health'] })
     onTaskCreated?.(itemIds)
   }
 

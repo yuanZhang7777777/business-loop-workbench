@@ -1,13 +1,11 @@
 import { useServerSort, byNumber, byText } from '../../utils/tableSort'
 import React, { useEffect, useState } from 'react'
 import { CloseCircleOutlined, LinkOutlined, SearchOutlined } from '@ant-design/icons'
-import { useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Card, Input, Select, Space, Table, Tag } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { formatBJ } from '../../utils/format'
 import { formatWan } from '../../api/client'
-import { invalidateDashboardQueries, useDashboardClearance, useDashboardMeta } from '../../api/hooks/useDashboard'
-import { invalidateTasksQueries } from '../../api/hooks/useTasks'
+import { useDashboardClearance, useDashboardMeta } from '../../api/hooks/useDashboard'
 import type { WorkbenchPageProps } from '../../app/pageRegistry'
 import { JitiDepletionChart } from '../../components/MiniCharts'
 import {
@@ -29,7 +27,6 @@ export const ClearancePage: React.FC<WorkbenchPageProps> = ({
   onFreshnessUpdate,
 }) => {
   const { user } = useAuth()
-  const queryClient = useQueryClient()
   const { focus, setFocus, clearFocus, getQueryParams } = useGlobalFilter()
   const isSupPlus = Boolean(user?.can_dispatch)
 
@@ -96,8 +93,6 @@ export const ClearancePage: React.FC<WorkbenchPageProps> = ({
   }
 
   const handleDispatchDone = (itemIds: number[]) => {
-    invalidateDashboardQueries(queryClient)
-    invalidateTasksQueries(queryClient)
     onTaskCreated?.(itemIds)
   }
 

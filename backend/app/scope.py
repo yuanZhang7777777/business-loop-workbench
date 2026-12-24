@@ -76,14 +76,14 @@ def resolve_data_scope(db: Session, user: User, mine_only: bool = False) -> Data
                     visited_names.add(child.display_name)
                     frontier.append(child.id)
 
-        sub_cnt = max(0, len(visited_ids) - 1)
+        sub_cnt = sum(u.id != user.id and u.id in visited_ids and u.employment_status == "active" for u in all_users)
         return DataScope(
             level="team",
             tier_label="主管视角",
             label=f"本团队（本人 + {sub_cnt} 人）",
             user_ids=visited_ids,
             display_names=visited_names,
-            visible_user_count=len(visited_ids),
+            visible_user_count=sub_cnt + 1,
             subordinate_count=sub_cnt,
         )
 

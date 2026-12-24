@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CloseCircleOutlined } from '@ant-design/icons'
-import { useQueryClient } from '@tanstack/react-query'
 import { Button, Segmented, Space, Tag, Tooltip } from 'antd'
 import { useCockpitInsights, useCockpitSummary } from '../../api/hooks/useCockpit'
-import { invalidateDashboardQueries, useDashboardOverview } from '../../api/hooks/useDashboard'
-import { invalidateTasksQueries } from '../../api/hooks/useTasks'
+import { useDashboardOverview } from '../../api/hooks/useDashboard'
 import type { WorkbenchPageProps } from '../../app/pageRegistry'
 import { DispatchModal, FilterBar, PageHeader } from '../../components/shared'
 import type { FilterBarProps } from '../../components/shared'
@@ -80,9 +78,9 @@ export const OverviewPage: React.FC<WorkbenchPageProps> = ({
   onFreshnessUpdate,
 }) => {
   const { user } = useAuth()
-  const queryClient = useQueryClient()
   const {
     navigate,
+    getQueryParams,
     filters,
     setFilters,
     lockedSupervisor,
@@ -270,18 +268,17 @@ export const OverviewPage: React.FC<WorkbenchPageProps> = ({
 
   const openDispatch = useCallback((targets: DispatchDraft[]) => {
     if (!targets.length) return
-    setDispatchTargets(targets)
+    const cockpit = viewMode === 'cockpit'
+    const scope = getQueryParams({ operator: cockpit ? selectedOperator : undefined })
+    if (cockpit) {
+      delete scope.warehouse_type
+      delete scope.age_bucket
+      delete scope.accrual_only
+    }
+    setDispatchTargets(targets.map(t => t.source_category === 'risk_alert'
+      ? { ...t, extra: { date: overview?.risk_radar.biz_date, ...t.extra, filters: scope } } : t))
     setDispatchOpen(true)
-  }, [])
-
-  const handleDispatchDone = useCallback(
-    (itemIds: number[]) => {
-      invalidateDashboardQueries(queryClient)
-      invalidateTasksQueries(queryClient)
-      onTaskCreated?.(itemIds)
-    },
-    [queryClient, onTaskCreated],
-  )
+  }, [viewMode, getQueryParams, selectedOperator, overview?.risk_radar.biz_date])
 
   const filterBarOptions = useMemo(() => {
     if (overview?.filter_options) return overview.filter_options
@@ -469,7 +466,7 @@ export const OverviewPage: React.FC<WorkbenchPageProps> = ({
         targets={dispatchTargets}
         sourceTab="perf.overview"
         onClose={() => setDispatchOpen(false)}
-        onDone={handleDispatchDone}
+        onDone={(ids) => onTaskCreated?.(ids)}
       />
     </div>
   )

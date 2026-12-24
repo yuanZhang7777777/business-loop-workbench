@@ -16,6 +16,8 @@ from ..portal_catalog import validate_real_url
 from ..config import load_settings
 from ..database import get_db
 from ..services.task_closure import pending_extension_clause
+from ..services.user_offboarding import handover_tasks, lock_organization, management_owners, reroute_extension, validate_supervisor
+from ..services.response_cache import invalidate_all, invalidate_tasks
 from ..erp_matcher import resolve_erp_owner
 from ..models import (
     AuditEvent,
@@ -92,6 +94,7 @@ def get_org_tree(
     )
 
     hints = unassigned_shipment_hints(db, users)
+    managing = management_owners(db)
     user_rows = []
     for u in users:
         if unassigned_only and not (u.role == "operator" and u.employment_status == "active" and u.supervisor_id is None):
@@ -109,6 +112,7 @@ def get_org_tree(
                 "supervisor_id": u.supervisor_id,
                 "supervisor_name": sup.display_name if sup else "",
                 "employment_status": u.employment_status,
+                "requires_management_handover": u.id in managing,
                 "must_change_password": u.must_change_password,
                 "last_login_at": iso_utc(u.last_login_at),
                 "is_admin": u.is_admin,
@@ -159,19 +163,19 @@ def update_user_supervisor(
     actor: User = Depends(require_manager_or_admin),
     db: Session = Depends(get_db),
 ):
+    actor = require_manager_or_admin(lock_organization(db, actor))
     target = db.get(User, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="员工不存在")
     _check_account_target(actor, target)
+    if target.employment_status != "active":
+        raise HTTPException(400, "只能调整在职员工的直属主管")
     if payload.supervisor_id == target.id:
         raise HTTPException(status_code=400, detail="不能将员工设为自己的直属主管")
 
     sup_name = "未指定"
     if payload.supervisor_id is not None:
-        sup = db.get(User, payload.supervisor_id)
-        if not sup or sup.employment_status != "active":
-            raise HTTPException(status_code=400, detail="目标主管不存在或已离职")
-        sup_name = sup.display_name
+        sup_name = validate_supervisor(db, payload.supervisor_id, target.id).display_name
 
     old_sup = target.supervisor_id
     target.supervisor_id = payload.supervisor_id
@@ -200,8 +204,7 @@ def update_user_supervisor(
         )
     )
     for ex in pending_exts:
-        ex.approver_id = payload.supervisor_id
-        ex.escalated_to_managers = payload.supervisor_id is None
+        reroute_extension(db, ex, db.get(WorkItem, ex.work_item_id), payload.supervisor_id)
 
     write_audit(
         db,
@@ -217,6 +220,7 @@ def update_user_supervisor(
         },
     )
     db.commit()
+    invalidate_all()
     return {
         "ok": True,
         "user_id": target.id,
@@ -305,6 +309,7 @@ def deactivate_user(
     actor: User = Depends(require_manager_or_admin),
     db: Session = Depends(get_db),
 ):
+    actor = require_manager_or_admin(lock_organization(db, actor))
     target = db.get(User, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="员工不存在")
@@ -312,52 +317,7 @@ def deactivate_user(
     if target.id == actor.id:
         raise HTTPException(status_code=400, detail="不能停用当前登录账号")
 
-    # 检查在途待办、作为主管名下未闭环单及待审批延期申请——有未闭环事项时强制指定接手人，绝不留下孤儿待办
-    open_assigned = list(
-        db.scalars(
-            select(WorkItem).where(
-                WorkItem.assignee_id == target.id,
-                WorkItem.status.notin_(["verified", "failed_archived"]),
-            )
-        )
-    )
-    open_supervised = list(
-        db.scalars(
-            select(WorkItem).where(
-                WorkItem.supervisor_id == target.id,
-                WorkItem.status.notin_(["verified", "failed_archived"]),
-            )
-        )
-    )
-    pending_approvals = list(
-        db.scalars(
-            select(ExtensionRequest).where(
-                ExtensionRequest.approver_id == target.id,
-                pending_extension_clause(),
-            )
-        )
-    )
-    subordinates = list(
-        db.scalars(select(User).where(User.supervisor_id == target.id, User.employment_status == "active"))
-    )
-
-    if (open_assigned or open_supervised or pending_approvals or subordinates) and not payload.handover_to_user_id:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"该员工名下仍有 {len(open_assigned)} 件待办、{len(open_supervised)} 件督办单、"
-                f"{len(pending_approvals)} 件待批延期及 {len(subordinates)} 名直属下属，请必须选择一位在职接手人完成交接"
-            ),
-        )
-
-    receiver = None
-    if payload.handover_to_user_id:
-        if payload.handover_to_user_id == target.id:
-            raise HTTPException(status_code=400, detail="交接接收人不能是本人")
-        receiver = db.get(User, payload.handover_to_user_id)
-        if not receiver or receiver.employment_status != "active":
-            raise HTTPException(status_code=400, detail="交接接收人必须为在职员工")
-
+    counts = handover_tasks(db, target, payload.handover_to_user_id, actor)
     target.employment_status = payload.employment_status
     target.deactivated_at = utcnow()
     if payload.note.strip():
@@ -365,19 +325,6 @@ def deactivate_user(
 
     # 立即吊销历史会话
     db.execute(delete(SessionToken).where(SessionToken.user_id == target.id))
-
-    handed_over_count = 0
-    if receiver is not None:
-        for wi in open_assigned:
-            wi.assignee_id = receiver.id
-            wi.original_assignee_name = receiver.display_name
-            handed_over_count += 1
-        for wi in open_supervised:
-            wi.supervisor_id = receiver.id
-        for ex in pending_approvals:
-            ex.approver_id = receiver.id
-        for sub in subordinates:
-            sub.supervisor_id = receiver.id
 
     write_audit(
         db,
@@ -388,13 +335,12 @@ def deactivate_user(
         {
             "status": payload.employment_status,
             "handover_to": payload.handover_to_user_id,
-            "handed_over_tasks": handed_over_count,
-            "migrated_supervised": len(open_supervised),
-            "migrated_subordinates": len(subordinates),
+            **counts,
         },
     )
     db.commit()
-    return {"ok": True, "user_id": target.id, "employment_status": target.employment_status, "handed_over_tasks": handed_over_count}
+    invalidate_all()
+    return {"ok": True, "user_id": target.id, "employment_status": target.employment_status, "handed_over_tasks": counts["handed_over_tasks"]}
 
 
 # ============================================================================
@@ -484,6 +430,7 @@ def resolve_erp_anomaly(
 
     write_audit(db, actor, "erp_anomaly_resolve", "erp_shop_anomaly", anom.id, {"assignee": assignee.display_name, "bind_alias": payload.bind_as_alias})
     db.commit()
+    invalidate_all()
     return {"ok": True, "id": anom.id, "status": anom.status}
 
 
@@ -751,6 +698,8 @@ def import_warehouse_bundle(
     except Exception:
         logger.exception("import_warehouse_bundle failed")
         raise HTTPException(status_code=500, detail="数仓包导入失败，请稍后重试或联系系统管理员")
+    if not res["dry_run"]:
+        invalidate_all()
     return {
         "ok": True,
         "dry_run": res["dry_run"],
@@ -780,6 +729,7 @@ def refresh_real_automation_snapshots(
         {"results": results, "automation_hub": hub_results},
     )
     db.commit()
+    invalidate_all()
     return {"ok": True, "results": results, "automation_hub": hub_results}
 
 
@@ -792,4 +742,5 @@ def trigger_tasks_effect_recheck(payload: RecheckEffectsRequest = Body(default_f
     summary = recheck_pending_work_items(db, force=payload.force, actor_name=actor.display_name)
     write_audit(db, actor, "tasks_effect_recheck", "work_item", "batch", {"force": payload.force, **summary})
     db.commit()
+    invalidate_tasks()
     return {"ok": True, **summary}

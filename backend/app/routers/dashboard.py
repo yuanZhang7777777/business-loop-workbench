@@ -4,11 +4,13 @@ import csv
 import io
 import json
 from datetime import date, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -43,6 +45,8 @@ from ..query_filters import (
 from ..scope import DataScope, resolve_data_scope
 from ..security import get_current_user, is_supervisor_plus, require_supervisor_plus
 from ..services.dashboard_sku_sort import sku_order, sort_skus
+from ..services.dispatch_guard import dispatch_record, is_panel_source, link_dispatch_record, panel_owner
+from ..services.risk_metrics import RADAR_METRICS, freeze_risk, shop_margin
 from ..services.clearance_ledger import LEDGER_FIELDS, ledger_page as page_ledger, ledger_source
 from ..services.cockpit_common import parse_iso_date_or_422
 from ..services.dashboard_losses import (
@@ -57,9 +61,10 @@ from ..services.provisioning import (
     compute_sku_provision_tuple,
     evaluate_target_status,
 )
-from ..services.task_closure import active_dispatch_id
+from ..services.task_closure import record_identity, refresh_dispatch_links
+from ..services.user_offboarding import lock_organization
 from ..services.response_cache import (
-    bump_data_version,
+    invalidate_tasks,
     filters_signature,
     get_data_version,
     response_cache,
@@ -122,7 +127,6 @@ _SKU_LIGHT_COLS = (
     SkuPalletRecord.is_accrual,
     SkuPalletRecord.stock_alert,
     SkuPalletRecord.special_tag,
-    active_dispatch_id(SkuPalletRecord.dispatched_item_id),
 )
 
 _OVERVIEW_SKU_COLS = (
@@ -219,10 +223,10 @@ def dashboard_overview(
         "dashboard.overview", get_data_version(db), today_bj.isoformat(),
         scope_signature(scope), filters_signature(f, include_days=True),
     )
-    cached = response_cache.get(cache_key)
-    if cached is not None:
-        return cached
+    return response_cache.get_or_compute(cache_key, lambda: _build_overview(db, scope, f, today_bj))
 
+
+def _build_overview(db: Session, scope: DataScope, f: DashboardFilters, today_bj: date):
     latest_date = latest_f01_date(db, f.scope_profile) or (today_bj - timedelta(days=1)).isoformat()
     anchor_date = date.fromisoformat(latest_date)
     # 亏损占营收比分子、分母与 F01 下钻共用同一有效发货窗口。
@@ -388,7 +392,7 @@ def dashboard_overview(
         {
             "label": label, "key": key, "value_pct": period_rates[key], "latest_pct": cur_rates[key],
             "delta_3d_pp": round(cur_rates[key] - prev_rates[key], 2) if has_prev3 else 0.0,
-            "is_risk": (cur_rates[key] - prev_rates[key]) >= 2.0 if has_prev3 else False,
+            "is_risk": has_prev3 and round(cur_rates[key] - prev_rates[key], 2) > 2.0,
         }
         for label, key in [
             ("商品成本率", "cost_rate"), ("营销费率", "ad_rate"), ("平台费率", "platform_fee_rate"),
@@ -472,20 +476,15 @@ def dashboard_overview(
 
     # 2. >2pp 风险/改善雷达 & 上线毛利绝对 ¥ 拖累排行
     prev_days_cnt = max(1, len(prev3_set))
+    r_risks: list[dict] = []
     if len(all_dates) < 2:
         risk_radar = {"risks": [], "improvements": [], "rule_note": "至少需要连续 2 天数据计算异动"}
         margin_drag_ranking = {"basis": "online_profit", "compare": "latest_vs_prev3_avg", "total_drag_cny": 0.0, "items": []}
     else:
-        metric_specs = [
-            ("死库前毛利率", "deadstock_margin", "higher_better"), ("营销费率", "ad_rate", "lower_better"),
-            ("退款率", "refund_rate", "lower_better"), ("商品成本率", "cost_rate", "lower_better"),
-            ("平台费率", "platform_fee_rate", "lower_better"), ("头程费率", "first_leg_rate", "lower_better"),
-        ]
         expense_specs = [
             ("营销费率", "ad_rate"), ("商品成本率", "cost_rate"), ("退款率", "refund_rate"),
             ("平台费率", "platform_fee_rate"), ("头程费率", "first_leg_rate"), ("尾程运费率", "shipping_rate"),
         ]
-        r_risks: list[dict] = []
         r_imps: list[dict] = []
         drag_items: list[dict] = []
         total_drag_raw = 0.0
@@ -496,11 +495,11 @@ def dashboard_overview(
             pm = _acc_to_rates(rb["prev"])
             top_shop, top_op = max(rb["shops"].items(), key=lambda kv: kv[1])[0]
             if cm["rev"] >= 500:
-                for mlabel, mkey, direction in metric_specs:
+                for mlabel, mkey, direction in RADAR_METRICS:
                     cur_val = cm[mkey]
                     prev_val = pm[mkey]
                     delta_pp = round(cur_val - prev_val, 2)
-                    if abs(delta_pp) < 2.0:
+                    if abs(delta_pp) <= 2.0:
                         continue
                     is_risk = (delta_pp < -2.0) if direction == "higher_better" else (delta_pp > 2.0)
                     impact = round(abs(delta_pp) * (cm["rev"] ** 0.35), 2)
@@ -510,7 +509,7 @@ def dashboard_overview(
                         "platform": plat,
                         "country": ctry,
                         "country_zh": COUNTRY_ZH.get(ctry, ctry),
-                        "metric_label": mlabel,
+                        "metric_label": mlabel, "metric_key": mkey,
                         "current_pct": cur_val,
                         "prev3_pct": prev_val,
                         "delta_pp": delta_pp,
@@ -638,7 +637,7 @@ def dashboard_overview(
         ct_by_sup[c.supervisor_name] = (cc + c.consumed_value_cny, ct + c.target_value_cny)
 
     risk_cnt_by_sup: dict[str, int] = {}
-    for rk in risk_radar["risks"]:
+    for rk in r_risks:
         risk_cnt_by_sup[rk["supervisor_name"]] = risk_cnt_by_sup.get(rk["supervisor_name"], 0) + 1
 
     supervisor_summary = []
@@ -754,7 +753,6 @@ def dashboard_overview(
         "supervisor_summary": supervisor_summary,
         "team_leaderboard": leaderboard,
     }
-    response_cache.set(cache_key, payload)
     return payload
 
 
@@ -796,10 +794,9 @@ def dashboard_shops(
         get_data_version(db), today_bj.isoformat(), scope_signature(scope),
         filters_signature(f, include_days=True),
     )
-    cached = response_cache.get(cache_key)
-    if cached is None:
-        cached = _build_shop_summary(db, scope, f, today_bj, anchor, operator, exact_shop)
-        response_cache.set(cache_key, cached)
+    cached = response_cache.get_or_compute(
+        cache_key, lambda: _build_shop_summary(db, scope, f, today_bj, anchor, operator, exact_shop)
+    )
     all_items, scene_counts, ship_owners, min_date, end_date = cached
     kw = search.strip().lower()
     filtered = [
@@ -823,7 +820,7 @@ def dashboard_shops(
         )
     else:
         filtered.sort(key=lambda x: (x["margin_delta_3d_pp"], -x["normal_loss_cny"], x["deadstock_margin_pct"], -x["revenue_cny"]))
-    # 任务归属按用户 ID 授权，不能从按运营显示名共享的汇总里复用。
+    # 任务按用户 ID 实时回填，不进入经营汇总缓存。
     open_shop_task = {}
     if filtered:
         tasks = select(WorkItem.shop_name, WorkItem.id, WorkItem.status).where(
@@ -895,6 +892,7 @@ def _build_shop_summary(
     # 普通查询保留主档零单店，总览下钻只显示所选期间确有发货记录的店铺。
     metadata = {} if exact_shop else listing_by_shop.copy()
     zero = dict(order_cnt=0, shipped_qty=0, rev=0.0, dead_gp=0.0, online_gp=0.0, ad=0.0, refund=0.0)
+    zero.update(margin_profit=Decimal(0), margin_revenue=Decimal(0))
     totals = {}
     ship_owners: dict[str, set[str]] = {}
     for row in recent_ship:
@@ -915,6 +913,8 @@ def _build_shop_summary(
         s["shipped_qty"] += qty
         s["rev"] += rev
         s["dead_gp"] += profit
+        s["margin_profit"] += Decimal(str(profit))
+        s["margin_revenue"] += Decimal(str(rev))
         s["online_gp"] += online
         s["ad"] += ad
         s["refund"] += refund
@@ -950,7 +950,7 @@ def _build_shop_summary(
                 "revenue_cny": round(s["rev"], 2),
                 "aov_cny": round(s["rev"] / s["order_cnt"], 2) if s["order_cnt"] else 0.0,
                 "real_profit_cny": round(s["dead_gp"], 2),
-                "deadstock_margin_pct": _pct(round(s["dead_gp"], 2), round(s["rev"], 2)),
+                "deadstock_margin_pct": float(shop_margin(s["margin_profit"], s["margin_revenue"])),
                 "online_margin_pct": _pct(s["online_gp"], s["rev"]),
                 "margin_delta_3d_pp": m_delta,
                 "ad_rate_pct": _pct(s["ad"], s["rev"]),
@@ -1037,7 +1037,6 @@ def _serialize_sku(s: SkuPalletRecord, prov: SkuProvisionResult | None = None) -
         "is_accrual": s.is_accrual,
         "stock_alert": s.stock_alert,
         "special_tag": s.special_tag,
-        "dispatched_item_id": s.dispatched_item_id,
         **p.to_api_fields(),
     }
 
@@ -1057,9 +1056,10 @@ def dashboard_skus(
     scope = resolve_data_scope(db, user)
     kw = search.strip().lower()
     sort_key, sort_dir = sku_order(sort, sort_dir)
+    data_version = get_data_version(db)
     cache_key = (
         "dashboard.skus",
-        get_data_version(db),
+        data_version,
         scope_signature(scope),
         filters_signature(f, include_days=False),
         scene,
@@ -1068,24 +1068,14 @@ def dashboard_skus(
         page,
         page_size,
     )
-    cached = response_cache.get(cache_key)
-    if cached is not None:
-        items = cached.get("items") or []
-        page_ids = [int(it["id"]) for it in items if it.get("id") is not None]
-        if page_ids:
-            live_map = {
-                int(rid): (int(did) if did is not None else None)
-                for rid, did in db.execute(
-                    select(SkuPalletRecord.id, active_dispatch_id(SkuPalletRecord.dispatched_item_id)).where(
-                        SkuPalletRecord.id.in_(page_ids)
-                    )
-                ).all()
-            }
-            for it in items:
-                if it.get("id") is not None:
-                    it["dispatched_item_id"] = live_map.get(int(it["id"]))
-        return cached
+    payload = response_cache.get_or_compute(
+        cache_key, lambda: _build_sku_page(db, scope, f, scene, kw, sort_key, sort_dir, page, page_size)
+    )
+    refresh_dispatch_links(db, SkuPalletRecord, scope, payload["items"], data_version)
+    return payload
 
+
+def _build_sku_page(db, scope, f, scene, kw, sort_key, sort_dir, page, page_size):
     base_rows = db.execute(_apply_sku_filters(select(*_SKU_LIGHT_COLS), scope, f)).tuples().all()
 
     # 单遍纯元组扫描计算 9 个场景计数并同步筛选（避免 SQLAlchemy Row 属性开销）
@@ -1199,7 +1189,6 @@ def dashboard_skus(
         "scene_counts": scene_counts,
         "data_scope": scope.to_dict(),
     }
-    response_cache.set(cache_key, payload)
     return payload
 
 
@@ -1286,8 +1275,8 @@ def dashboard_clearance(
     state, stamp, rows, revision = ledger_source()
     key = ("dashboard.clearance", get_data_version(db), bj_today().isoformat(), user.id,
            scope_signature(scope), filters_signature(f, include_days=False), revision, ledger_sort_by, ledger_sort_dir)
-    cached = response_cache.get(key)
-    if cached is None:
+
+    def build():
         summary = _clearance_summary(db, scope, f)
         visible_ids = []
         if rows:
@@ -1295,9 +1284,9 @@ def dashboard_clearance(
             visible = {(sku.upper(), country) for sku, country in db.execute(sku_q)}
             visible_ids = [r["id"] for r in rows
                            if (r["sku"].upper(), COUNTRY_ZH_TO_CODE.get(r["country"], r["country"])) in visible]
-        cached = (summary, visible_ids)
-        response_cache.set(key, cached)
-    summary, visible_ids = cached
+        return summary, visible_ids
+
+    summary, visible_ids = response_cache.get_or_compute(key, build)
     ids = set(visible_ids)
     scoped = [dict(r, country_code=COUNTRY_ZH_TO_CODE.get(r["country"], r["country"]))
               for r in rows if r["id"] in ids]
@@ -1438,7 +1427,7 @@ MAX_EXTRA_BYTES = 4096
 
 class DispatchTarget(BaseModel):
     assignee_name: str = Field(..., min_length=1)
-    title: str = Field(..., min_length=2, max_length=240)
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=240)]
     source_category: str = Field("manual", pattern=DISPATCH_SOURCE_CATEGORY_PATTERN)
     shop_name: str = ""
     sku: str = ""
@@ -1447,7 +1436,7 @@ class DispatchTarget(BaseModel):
     note: str = ""
     baseline_metric_label: str = ""
     baseline_metric_value: str = ""
-    sku_record_id: int | None = None
+    sku_record_id: int | None = Field(None, validation_alias=AliasChoices("sku_record_id", "pallet_record_id"))
     loss_order_id: int | None = None
     ref_key: str = Field("", max_length=120)
     data_page: str = Field("", max_length=40)
@@ -1457,7 +1446,7 @@ class DispatchTarget(BaseModel):
 
 class BatchDispatchRequest(BaseModel):
     source_tab: str = "dashboard"
-    deadline_days: int = Field(2, ge=1, le=14)
+    deadline_days: int = Field(1, ge=1, le=14)
     targets: list[DispatchTarget] = Field(..., min_length=1, max_length=50)
 
 
@@ -1468,7 +1457,9 @@ def dispatch_from_dashboard(
     db: Session = Depends(get_db),
 ):
     """看板一键发起整改流转（主管/经理可向团队派单；一线运营可将本人名下异常加入我的待办）。"""
+    payload.source_tab = (payload.source_tab or "").strip()
     for t in payload.targets:
+        t.data_page = (t.data_page or "").strip()
         if t.extra is not None:
             extra_bytes = len(json.dumps(t.extra, ensure_ascii=False).encode("utf-8"))
             if extra_bytes > MAX_EXTRA_BYTES:
@@ -1477,6 +1468,7 @@ def dispatch_from_dashboard(
                     detail=f"扩展信息 extra 序列化后超过 {MAX_EXTRA_BYTES} 字节上限，请精简后再派发",
                 )
 
+    user = lock_organization(db, user)
     scope = resolve_data_scope(db, user)
     now = utcnow()
     deadline_utc = bj_deadline_end_of_day(payload.deadline_days, base_utc=now)
@@ -1498,6 +1490,7 @@ def dispatch_from_dashboard(
 
     created_ids: list[int] = []
     skipped_duplicates: list[str] = []
+    risk_date = latest_f01_date(db) if any(t.source_category == "risk_alert" for t in payload.targets) else ""
     for t in payload.targets:
         match = resolve_erp_owner(db, t.assignee_name)
         assignee = match.user
@@ -1518,6 +1511,11 @@ def dispatch_from_dashboard(
         if scope.user_ids is not None and assignee.id not in scope.user_ids:
             raise HTTPException(status_code=403, detail=f"无权向本团队外成员「{assignee.display_name}」派单")
 
+        is_panel = is_panel_source(ref_key, t.data_page, payload.source_tab)
+        if is_panel:
+            t.source_category = "inventory_alert"
+            seller = panel_owner(db, scope, t)
+        record = dispatch_record(db, scope, t, assignee)
         if ref_key:
             biz_key = f"snap:{ref_key}"
             if biz_key in open_business_keys:
@@ -1534,16 +1532,21 @@ def dispatch_from_dashboard(
             "source_tab": payload.source_tab,
             "dispatched_by": user.display_name,
         }
+        if record is not None:
+            metrics_payload["_record_identity"] = record_identity(record)
+        if is_panel and seller is not None:
+            metrics_payload["_panel_owner"] = seller
         if ref_key:
             metrics_payload["ref_key"] = ref_key
-        clean_data_page = (t.data_page or "").strip()
-        if clean_data_page:
-            metrics_payload["data_page"] = clean_data_page
+        if t.data_page:
+            metrics_payload["data_page"] = t.data_page
         clean_highlight = (t.highlight_key or "").strip()
         if clean_highlight:
             metrics_payload["highlight_key"] = clean_highlight
         if t.extra is not None:
             metrics_payload["extra"] = t.extra
+        if t.source_category == "risk_alert":
+            metrics_payload.update(freeze_risk(t, scope, risk_date))
 
         is_self_personal = (not is_supervisor_plus(user)) and assignee.id == user.id
         wi = WorkItem(
@@ -1586,14 +1589,7 @@ def dispatch_from_dashboard(
         if not ref_key and (t.shop_name or t.sku):
             open_keys.add((t.shop_name, t.sku, assignee.id, t.source_category))
 
-        if t.sku_record_id:
-            srec = db.get(SkuPalletRecord, t.sku_record_id)
-            if srec:
-                srec.dispatched_item_id = wi.id
-        if t.loss_order_id:
-            lrec = db.get(LossOrderDetail, t.loss_order_id)
-            if lrec:
-                lrec.dispatched_item_id = wi.id
+        link_dispatch_record(db, record, wi.id)
 
         if assignee.id != user.id:
             queue_notification(
@@ -1608,7 +1604,7 @@ def dispatch_from_dashboard(
 
     write_audit(db, user, "dashboard_batch_dispatch", "work_batch", batch.id, {"count": len(created_ids), "skipped_duplicates": len(skipped_duplicates), "source_tab": payload.source_tab})
     db.commit()
-    bump_data_version()
+    invalidate_tasks()
     return {
         "ok": True,
         "batch_id": batch.id,

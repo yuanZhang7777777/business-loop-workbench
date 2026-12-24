@@ -402,13 +402,19 @@ export const FloatingTodoDrawer: React.FC<FloatingTodoDrawerProps> = ({
     </div>
   )
 
+  const filtering = Boolean(keyword.trim()) || sourceFilter !== 'all'
+  const todoCount = filtering ? filteredMyTodo.length : summary?.my_todo_count ?? myTodoTasks.length
+  const verifyCount = filtering ? filteredToVerify.length : summary?.to_verify_count ?? toVerifyTasks.length
+  const extensionCount = summary?.pending_extension_count ?? pendingExtensions.length
+  const shown = drawerTab === 'extensions' ? pendingExtensions.length : verifying ? toVerifyTasks.length : myTodoTasks.length
+  const total = drawerTab === 'extensions' ? extensionCount : verifying ? summary?.to_verify_count : summary?.my_todo_count
   const tabItems = isSupPlus
     ? [
-        { key: 'my_todo', label: `我要办 (${filteredMyTodo.length})` },
-        { key: 'to_verify', label: `我要验 (${filteredToVerify.length})` },
-        { key: 'extensions', label: `待批延期 (${pendingExtensions.length})` },
+        { key: 'my_todo', label: `我要办 (${todoCount})` },
+        { key: 'to_verify', label: `我要验 (${verifyCount})` },
+        { key: 'extensions', label: `待批延期 (${extensionCount})` },
       ]
-    : [{ key: 'my_todo', label: `我的待办 (${filteredMyTodo.length})` }]
+    : [{ key: 'my_todo', label: `我的待办 (${todoCount})` }]
 
   const content = (
         <aside className="wb-float-drawer" aria-label="待办速览浮窗">
@@ -508,6 +514,12 @@ export const FloatingTodoDrawer: React.FC<FloatingTodoDrawerProps> = ({
               style={{ marginBottom: 4 }}
               items={tabItems}
             />
+            {!direct && total !== undefined && total > shown && (
+              <Space size={4} wrap>
+                <span>共 {total} 项，浮窗仅显示前 {shown} 项{filtering && drawerTab !== 'extensions' ? '，筛选仅限当前列表' : ''}</span>
+                <Button size="small" type="link" onClick={() => onOpenFullTasks(drawerTab === 'extensions' ? 'review' : 'items')}>查看全部</Button>
+              </Space>
+            )}
             {eligible.length > 0 && (
               <Space wrap size={8} style={{ marginBottom: 6 }}>
                 <Checkbox checked={checkedIds.length === eligible.length} disabled={actions.busy}

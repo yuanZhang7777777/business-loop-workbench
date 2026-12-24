@@ -752,7 +752,7 @@ def _seed_business_warehouse_and_ops(db: Session) -> None:
             original_assignee_name=op.display_name,
             supervisor_id=op.supervisor_id or (supervisors[0].id if supervisors else lead_mgr.id),
             status=st, created_at=now - timedelta(hours=36 if st == "verified" else 18),
-            deadline_at=(now - timedelta(hours=8)) if is_od else bj_deadline_end_of_day(2, base_utc=now),
+            deadline_at=(now - timedelta(hours=8)) if is_od else bj_deadline_end_of_day(base_utc=now),
             resolved_at=(now - timedelta(days=1)) if st == "verified" else None,
             note=note,
             baseline_metric_label=blab,

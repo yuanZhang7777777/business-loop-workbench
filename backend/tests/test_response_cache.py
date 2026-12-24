@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -61,12 +62,54 @@ def test_lru_eviction_deepcopy_and_thread_safety():
     assert cache.stats()["size"] <= 3
 
 
+def test_clear_during_computation_and_deepcopy_do_not_block_other_keys():
+    from threading import Event
+    from app.services.response_cache import ResponseCache
+
+    cache = ResponseCache()
+    started, release = Event(), Event()
+
+    def slow():
+        started.set()
+        assert release.wait(timeout=10)
+        return "old"
+
+    class SlowCopy:
+        def __deepcopy__(self, memo):
+            slow()
+            return self
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(cache.get_or_compute, "key", slow)
+        assert started.wait(timeout=5)
+        try:
+            cache.clear()
+            assert pool.submit(cache.get_or_compute, "key", lambda: "new").result(timeout=5) == "new"
+        finally:
+            release.set()
+        assert first.result(timeout=5) == "old"
+        assert cache.get("key") == "new"
+
+        cache.set("copy", SlowCopy())
+        started.clear()
+        release.clear()
+        copying = pool.submit(cache.get, "copy")
+        assert started.wait(timeout=5)
+        try:
+            assert pool.submit(cache.get, "key").result(timeout=5) == "new"
+        finally:
+            release.set()
+        copying.result(timeout=5)
+
+
 def test_scope_signature_and_data_version_invalidation(tmp_path: Path):
     from app.database import build_engine, init_db
     from app.models import SystemSetting, WorkItem, utcnow
     from app.scope import DataScope
     from app.services.response_cache import (
-        bump_data_version,
+        invalidate_all,
+        invalidate_tasks,
+        get_task_version,
         get_data_version,
         scope_signature,
     )
@@ -78,6 +121,9 @@ def test_scope_signature_and_data_version_invalidation(tmp_path: Path):
     assert scope_signature(s_team1) == scope_signature(s_team1_reordered)
     assert scope_signature(s_all) != scope_signature(s_team1)
     assert scope_signature(s_team1) != scope_signature(s_team2)
+    assert scope_signature(s_team1) != scope_signature(
+        DataScope("team", "主管", "甲", {1, 3}, {"主管甲", "运营甲"}, 2, 1)
+    )
 
     eng = build_engine(f"sqlite:///{(tmp_path / 'ver.db').as_posix()}")
     init_db(eng)
@@ -86,8 +132,8 @@ def test_scope_signature_and_data_version_invalidation(tmp_path: Path):
         ids = seed_protected_org_and_workflow(db)
         v0 = get_data_version(db)
 
-        # 1) bump_data_version 递增版本
-        bump_data_version()
+        # 1) 全量清理递增经营版本
+        invalidate_all()
         v1 = get_data_version(db)
         assert v1 != v0
 
@@ -103,14 +149,24 @@ def test_scope_signature_and_data_version_invalidation(tmp_path: Path):
         v2 = get_data_version(db)
         assert v2 != v1
 
-        # 3) 待办状态流转触发版本变更
+        # 3) 待办状态流转只推进待办版本
+        task_version = get_task_version()
         wi = db.get(WorkItem, ids["wi_sku_id"])
         assert wi is not None
         wi.status = "verified"
         wi.updated_at = utcnow()
         db.commit()
+        invalidate_tasks()
         v3 = get_data_version(db)
-        assert v3 != v2
+        assert get_task_version() > task_version
+        assert v3 == v2
+
+        # 独立导入进程在同一秒内覆盖数仓，不依赖进程内失效通知。
+        with Sess() as writer:
+            setting = writer.get(SystemSetting, "warehouse_sync_status")
+            setting.updated_at += timedelta(microseconds=1)
+            writer.commit()
+        assert get_data_version(db) != v3
 
     eng.dispose()
 

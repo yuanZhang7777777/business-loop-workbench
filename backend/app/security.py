@@ -7,7 +7,7 @@ import secrets
 from datetime import timedelta
 
 from fastapi import Depends, HTTPException, Request, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from .config import settings
@@ -104,6 +104,8 @@ def record_login_attempt(db: Session, login_name: str, ip: str, success: bool) -
 
 
 def create_session(db: Session, user: User, request: Request, response: Response) -> str:
+    if user.employment_status != "active":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="该账号已停用")
     raw_token = secrets.token_urlsafe(32)
     token_hash = hash_secret(raw_token)
     expires = utcnow() + timedelta(days=settings.session_days)
@@ -133,19 +135,23 @@ def get_session_user(request: Request, db: Session = Depends(get_db)) -> User:
     if not raw_token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="未登录或会话已失效")
 
-    token_hash = hash_secret(raw_token)
-    sess = db.scalar(select(SessionToken).where(SessionToken.token_hash == token_hash))
-    if not sess or sess.expires_at < utcnow():
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="会话已过期，请重新登录")
-
-    user = db.get(User, sess.user_id)
-    if not user:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在")
-    if user.employment_status in {"resigned", "transferred_out"}:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="该账号已离职或调出，无法访问工作台")
-
-    sess.last_seen_at = utcnow()
-    db.commit()
+    now = utcnow()
+    auth = select(SessionToken.id, SessionToken.last_seen_at, User).join_from(SessionToken, User).where(
+        SessionToken.token_hash == hash_secret(raw_token), SessionToken.expires_at > now,
+        User.employment_status == "active",
+    ).execution_options(populate_existing=True)
+    row = db.execute(auth).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="会话已失效，请重新登录")
+    session_id, seen, user = row
+    if seen is None or now - seen >= timedelta(minutes=5):
+        # 多个请求同时读到旧时间时，仅首个请求实际改写。撤销会话通过删除记录即时生效。
+        changed = db.execute(update(SessionToken).where(
+            SessionToken.id == session_id, SessionToken.last_seen_at == seen,
+        ).values(last_seen_at=now)).rowcount
+        db.commit()
+        if not changed and db.execute(auth).one_or_none() is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="会话已失效，请重新登录")
     return user
 
 

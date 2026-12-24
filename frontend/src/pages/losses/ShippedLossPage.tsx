@@ -1,11 +1,9 @@
 import { useServerSort } from '../../utils/tableSort'
 import React, { useEffect, useMemo, useState } from 'react'
 import { CloseCircleOutlined, SearchOutlined, SendOutlined } from '@ant-design/icons'
-import { useQueryClient } from '@tanstack/react-query'
 import { Button, Input, Segmented, Space, Table, Tag, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { invalidateDashboardQueries, useDashboardLosses, useDashboardMeta } from '../../api/hooks/useDashboard'
-import { invalidateTasksQueries } from '../../api/hooks/useTasks'
+import { useDashboardLosses, useDashboardMeta } from '../../api/hooks/useDashboard'
 import type { WorkbenchPageProps } from '../../app/pageRegistry'
 import {
   CopyText,
@@ -55,7 +53,6 @@ export const ShippedLossPage: React.FC<WorkbenchPageProps> = ({
   refreshTick = 0,
 }) => {
   const { user } = useAuth()
-  const queryClient = useQueryClient()
   const { focus, clearFocus, resetFilters, lockSupervisor, supervisorLockedBySelf, filters, lockedSupervisor } = useGlobalFilter()
   const isSupPlus = Boolean(user?.can_dispatch)
   const canLockSupervisor = Boolean(user && user.role !== 'operator' && !supervisorLockedBySelf)
@@ -167,6 +164,7 @@ export const ShippedLossPage: React.FC<WorkbenchPageProps> = ({
     baseline_metric_label: '明细毛利',
     baseline_metric_value: `¥${r.gross_profit_cny}`,
     loss_order_id: r.id,
+    extra: { biz_date: r.biz_date },
     data_page: 'loss.shipped',
     highlight_key: r.order_id,
   })
@@ -183,8 +181,6 @@ export const ShippedLossPage: React.FC<WorkbenchPageProps> = ({
 
   const handleDispatchDone = (itemIds: number[]) => {
     setSelectedKeys([])
-    invalidateDashboardQueries(queryClient)
-    invalidateTasksQueries(queryClient)
     onTaskCreated?.(itemIds)
   }
 

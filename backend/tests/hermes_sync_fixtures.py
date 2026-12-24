@@ -131,6 +131,7 @@ def seed_protected_org_and_workflow(db: Session) -> dict[str, Any]:
         batch_id=batch.id, item_type="report_followup", source_category="loss_order",
         business_key="dash:loss:SYN-SH-01:SYN-SKU-001", country="TH", platform="Shopee",
         shop_name="SYN-SH-01", sku="SYN-SKU-001", title="合成亏损订单待办",
+        metrics_json=json.dumps({"highlight_key": "SYN-ORD-0001"}),
         assignee_id=op_a.id, original_assignee_name="运营甲", supervisor_id=sup_a.id,
         status="in_progress", deadline_at=now + timedelta(days=2),
     )
@@ -444,7 +445,7 @@ def build_synthetic_bundle(
     sku_pallet_rows = [
         # 海外仓：61天，单销 0.1，在库 15，在途 5，真实 unit_cost_cny=12.5 -> stock_value=20*12.5=250.0, 计提=6*12.5=75.0
         {
-            "country": "TH", "platform": "Shopee", "shop_name": "", "sku": "SYN-SKU-001",
+            "country": "TH", "platform": "Shopee", "shop_name": "SYN-SH-01", "sku": "SYN-SKU-001",
             "goods_tier": "纯小货", "warehouse_type": "海外仓", "inventory_bucket": "正常货盘",
             "plm_position": "平销款", "rule_code": "R1", "dept_name": "合成业务一组",
             "biz_owner": "业务负责人甲", "salesperson_raw": "运营甲(Shopee)", "is_transition_dept": False,

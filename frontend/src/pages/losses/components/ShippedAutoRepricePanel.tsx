@@ -1,11 +1,9 @@
 import { useServerSort, byNumber, byText } from '../../../utils/tableSort'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { CloseCircleOutlined, ReloadOutlined, SearchOutlined, SendOutlined } from '@ant-design/icons'
-import { useQueryClient } from '@tanstack/react-query'
 import { Button, Input, Select, Space, Table, Tag, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useShippedAutomation, useShippedAutomationItems } from '../../../api/hooks/useAutomation'
-import { invalidateTasksQueries } from '../../../api/hooks/useTasks'
 import {
   CopyText,
   DispatchModal,
@@ -98,7 +96,6 @@ export const ShippedAutoRepricePanel: React.FC<ShippedAutoRepricePanelProps> = (
 }) => {
   const { user } = useAuth()
   const { lockedSupervisor, filters } = useGlobalFilter()
-  const queryClient = useQueryClient()
   const isOperator = user?.role === 'operator'
 
   const [selectedShipDate, setSelectedShipDate] = useState<string | undefined>(undefined)
@@ -258,9 +255,6 @@ export const ShippedAutoRepricePanel: React.FC<ShippedAutoRepricePanelProps> = (
 
   const handleDispatchDone = (itemIds: number[]) => {
     setSelectedKeys([])
-    queryClient.invalidateQueries({ queryKey: ['automation', 'shipped-automation-items'] })
-    queryClient.invalidateQueries({ queryKey: ['automation', 'shipped-automation'] })
-    invalidateTasksQueries(queryClient)
     onTaskCreated?.(itemIds)
   }
 

@@ -21,12 +21,14 @@ from ..models import (
     ShopListingMetric, SkuPalletRecord, SystemSetting, WorkItem,
 )
 from .dashboard_losses import latest_f01_date, order_loss_totals
+from .dispatch_guard import is_panel_source
 from .effect_evidence import (
     bj_date as _bj_date, has_verified_effect as has_verified_effect, pending_effect_items,
     record_effect, task_metrics, valid_day,
 )
 from .hermes_automation_hub import get_shipped_loss_snapshot
 from .provisioning import compute_sku_provision_for_record
+from .risk_metrics import country_match as _country_match, evaluate_panel_margin, evaluate_risk, find_panel_record
 from .real_data_ingestor import (
     _date8_to_iso, _shift_sort_priority, get_big_goods_exec_snapshot,
     get_unshipped_snapshot, select_unshipped_shift, strip_bracket_suffix,
@@ -36,10 +38,6 @@ _WAREHOUSE_SYNC_KEY = "warehouse_sync_status"
 _CNY_RE = re.compile(r"([-+]?)\s*[¥￥]\s*([-+]?\d[\d,]*(?:\.\d+)?)")
 _DAYS_RE, _PCT_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*天"), re.compile(r"([-+]?\d[\d,]*(?:\.\d+)?)\s*%")
 _COUNT_RE, _NUM_RE = re.compile(r"(\d[\d,]*)\s*(?:单|条|件)"), re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?")
-_COUNTRY_ALIASES = (
-    {"ph", "菲律宾"}, {"th", "泰国"}, {"my", "马来西亚"},
-    {"vn", "越南"}, {"br", "巴西"}, {"id", "印尼", "印度尼西亚"}, {"sg", "新加坡"},
-)
 EvalResult = tuple[str, str, str, str, str]  # (kind, business_day, status, current_value, summary)
 _NO_DATA: EvalResult = ("skip_no_data", "", "", "", "")
 _SAME_DAY: EvalResult = ("skip_same_day", "", "", "", "")
@@ -53,11 +51,6 @@ def _d10(val: Any) -> str:
 def _fmt(val: float, digits: int = 2) -> str:
     s = f"{float(val):,.{digits}f}"
     return s.rstrip("0").rstrip(".") if "." in s else s
-
-
-def _country_match(a: str, b: str) -> bool:
-    la, lb = (a or "").strip().lower(), (b or "").strip().lower()
-    return bool(la and lb and (la == lb or any(la in g and lb in g for g in _COUNTRY_ALIASES)))
 
 
 def _fopt(val: Any) -> float | None:
@@ -99,11 +92,10 @@ def _compare(cur: float, base: float | None, *, higher_better: bool = False, tol
 
 def _load_meta(wi: WorkItem) -> tuple[dict[str, Any], str]:
     metrics = task_metrics(wi)
-    extra = metrics.get("extra") if isinstance(metrics.get("extra"), dict) else {}
     rk = str(metrics.get("ref_key") or "").strip()
     if not rk and (wi.business_key or "").startswith("snap:"):
         rk = wi.business_key[5:].strip()
-    return extra, rk
+    return metrics, rk
 
 
 def _turnover(rec: SkuPalletRecord, onhand: int | None = None) -> float | None:
@@ -142,7 +134,7 @@ class _RecheckCtx:
         ctx.pallet_count = int(db.scalar(select(func.count(SkuPalletRecord.id))) or 0)
         if ctx.pallet_count > 0:
             ctx.pallet_date = _d10(cov.get("pallet_snapshot_date")) or wh_as_of or _bj_date(db.scalar(select(func.max(SkuPalletRecord.updated_at))))
-        ctx.ship_date = _d10(db.scalar(select(func.max(ShipmentDailyMetric.biz_date))))
+        ctx.ship_date = _d10(db.scalar(select(func.max(ShipmentDailyMetric.biz_date)).where(ShipmentDailyMetric.scope_profile == "F01")))
         ctx.loss_date = _d10(latest_f01_date(db))
         if db.scalar(select(func.count(ShopListingMetric.id))) or 0:
             ctx.listing_date = wh_as_of or _bj_date(db.scalar(select(func.max(ShopListingMetric.updated_at))))
@@ -313,6 +305,24 @@ def _eval_inventory_alert(ctx: _RecheckCtx, wi: WorkItem, extra: dict[str, Any],
         return _NO_DATA
     if g := _guard(ctx.pallet_date, created_bj, force):
         return g
+    metrics = task_metrics(wi)
+    if is_panel_source(rk, metrics.get("data_page"), metrics.get("source_tab")):
+        source_day = _d10(extra.get("latestDay")) or _d10(rk.split(":")[1] if ":" in rk else "")
+        if source_day and source_day >= ctx.pallet_date:
+            return _SAME_DAY
+        rec = find_panel_record(ctx.db, wi, metrics.get("_panel_owner"), legacy="seller" not in extra)
+        if not rec:
+            return _NO_DATA
+        margin = _first_f(extra.get("fin30dPreDeadMargin"), _parse_rx(_PCT_RE, wi.baseline_metric_value))
+        if margin is not None and margin < 0:
+            return evaluate_panel_margin(rec, margin, ctx.pallet_date) or _NO_DATA
+        base = _first_f(extra.get("latestTurnover"), _parse_rx(_DAYS_RE, wi.baseline_metric_value))
+        turnover = _turnover(rec)
+        if base is None or turnover is None:
+            return _NO_DATA
+        text = f"{_fmt(turnover, 1)}天"
+        return ("evaluated", ctx.pallet_date, _compare(turnover, base), f"周转 {text}",
+                f"在库周转由 {_fmt(base, 1)}天 变为 {text}")
     rec = ctx.find_pallet(wi.sku, wi.country, wi.shop_name)
     is_stockout = ("可发" in (wi.baseline_metric_label or "")) or ("断货" in (wi.title or ""))
     if rec is None:
@@ -323,7 +333,7 @@ def _eval_inventory_alert(ctx: _RecheckCtx, wi: WorkItem, extra: dict[str, Any],
         qty = int(rec.overseas_available_qty or 0)
         base_q = _first_f(_parse_rx(_COUNT_RE, wi.baseline_metric_value), _parse_rx(_NUM_RE, wi.baseline_metric_value))
         return ("evaluated", ctx.pallet_date, _compare(float(qty), base_q, higher_better=True), f"{qty} 件", f"海外仓可发当前 {qty} 件（货值 ¥{_fmt(sval)}）")
-    if rk.startswith("sku_panel:") or ("周转" in (wi.baseline_metric_label or "")):
+    if "周转" in (wi.baseline_metric_label or ""):
         base_to = _first_f(extra.get("latestTurnover"), _parse_rx(_DAYS_RE, wi.baseline_metric_value))
         if base_to is not None and to_val is not None:
             return ("evaluated", ctx.pallet_date, _compare(to_val, base_to), f"周转 {to_txt} / 货值 ¥{_fmt(sval)}", f"在库周转由 {_fmt(base_to, 1)}天 变为 {to_txt}（货值 ¥{_fmt(sval)}）")
@@ -371,25 +381,10 @@ def _eval_legacy(ctx: _RecheckCtx, wi: WorkItem, extra: dict[str, Any], rk: str,
             return ("evaluated", ctx.listing_date, "improved", "近7天已破零出单", f"店铺 {wi.shop_name} 近 7 天已恢复出单") if not rec.is_zero_order_7d else ("evaluated", ctx.listing_date, "unchanged", "近7天仍为 0 单", f"店铺 {wi.shop_name} 近 7 天仍无出单")
         cur_pct = round(rec.weekly_listing_actual / max(1, rec.weekly_listing_target) * 100.0, 1)
         return ("evaluated", ctx.listing_date, _compare(cur_pct, _parse_rx(_PCT_RE, wi.baseline_metric_value), higher_better=True), f"周刊登率 {cur_pct:.1f}%", f"店铺 {wi.shop_name} 最新周刊登达成率 {cur_pct:.1f}%")
-    if scat == "risk_alert" and wi.shop_name:
+    if scat == "risk_alert":
         if g := _guard(ctx.ship_date, created_bj, force):
             return g
-        rows = list(ctx.db.scalars(select(ShipmentDailyMetric).where(ShipmentDailyMetric.biz_date == ctx.ship_date, ShipmentDailyMetric.shop_name == wi.shop_name)))
-        if not rows:
-            return _NO_DATA
-        rev, gp = sum(float(r.revenue_cny or 0.0) for r in rows), sum(float(r.gross_profit_cny or 0.0) for r in rows)
-        if (base_cny := _parse_cny(wi.baseline_metric_value)) is not None:
-            v = "improved" if gp > base_cny * (0.99 if base_cny < 0 else 1.01) else ("worsened" if gp < base_cny * (1.01 if base_cny < 0 else 0.99) else "unchanged")
-            return ("evaluated", ctx.ship_date, v, f"毛利 ¥{_fmt(gp)}", f"最新发货日({ctx.ship_date})店铺毛利 ¥{_fmt(gp)}")
-        if (base_pct := _parse_rx(_PCT_RE, wi.baseline_metric_value)) is not None and rev > 0:
-            lbl = wi.baseline_metric_label or ""
-            if "广告" in lbl or "营销" in lbl:
-                cur_p, name, hb = round(sum(float(r.marketing_fee_cny or 0.0) for r in rows) / rev * 100.0, 2), "营销费率", False
-            elif "退款" in lbl:
-                cur_p, name, hb = round(sum(float(r.refund_cny or 0.0) for r in rows) / rev * 100.0, 2), "退款率", False
-            else:
-                cur_p, name, hb = round(gp / rev * 100.0, 2), "毛利率", True
-            return ("evaluated", ctx.ship_date, _compare(cur_p, base_pct, higher_better=hb), f"{cur_p:.2f}%", f"最新{name} {cur_p:.2f}%（基线 {base_pct:.2f}%）")
+        return evaluate_risk(ctx.db, wi, ctx.ship_date) or _NO_DATA
     return _NO_DATA
 
 
@@ -408,8 +403,11 @@ def recheck_pending_work_items(db: Session, *, force: bool = False, actor_name: 
         return summary
     ctx, actor_clean = _RecheckCtx.build(db), (actor_name or "系统自动回验").strip()[:80]
     for wi in items:
-        extra, rk = _load_meta(wi)
+        metrics, rk = _load_meta(wi)
+        extra = metrics.get("extra") if isinstance(metrics.get("extra"), dict) else {}
         fn = _EVALUATORS.get((wi.source_category or "").strip())
+        if wi.source_category == "pallet_accrual" and is_panel_source(rk, metrics.get("data_page"), metrics.get("source_tab")):
+            fn = _eval_inventory_alert
         verified_day = _bj_date(wi.resolved_at) if wi.status == "verified" else ""
         cutoff = verified_day or _bj_date(wi.created_at)
         kind, day, new_st, new_cur, new_sum = fn(ctx, wi, extra, rk, cutoff, force) if fn else _NO_DATA

@@ -110,6 +110,8 @@ def init_db(target_engine=None) -> None:
         ("shipment_daily_metrics", "ix_ship_date_wh_op", ("biz_date", "warehouse_type", "operator_name")),
         ("loss_order_details", "ix_loss_scope_date_op", ("scope_profile", "biz_date", "operator_name")),
         ("loss_order_details", "ix_loss_scope_date_sup", ("scope_profile", "biz_date", "supervisor_name")),
+        ("loss_order_details", "ix_loss_dispatched", ("dispatched_item_id",)),
+        ("sku_pallet_records", "ix_sku_dispatched", ("dispatched_item_id",)),
         ("sku_pallet_records", "ix_sku_sup_val", ("supervisor_name", "stock_value_cny")),
         ("sku_pallet_records", "ix_sku_op_val", ("operator_name", "stock_value_cny")),
         ("work_items", "ix_workitem_status_assignee", ("status", "assignee_id")),
@@ -156,7 +158,8 @@ def init_db(target_engine=None) -> None:
             if idx_name not in existing_idx:
                 qualified_tbl = f"{schema}.{tbl}" if schema else tbl
                 cols_sql = ", ".join(cols)
-                conn.execute(text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {qualified_tbl} ({cols_sql})"))
+                predicate = " WHERE dispatched_item_id IS NOT NULL" if cols == ("dispatched_item_id",) else ""
+                conn.execute(text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {qualified_tbl} ({cols_sql}){predicate}"))
                 existing_idx.add(idx_name)
                 created_any_index = True
 

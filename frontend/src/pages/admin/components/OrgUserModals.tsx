@@ -31,6 +31,7 @@ export interface OrgUserRecord {
   supervisor_id?: number | null
   supervisor_name?: string
   employment_status: string
+  requires_management_handover?: boolean
   must_change_password?: boolean
   last_login_at?: string | null
   is_admin?: boolean
@@ -753,19 +754,36 @@ export const DeactivateUserModal: React.FC<{
     }
   }
 
+  const needsManager = target?.requires_management_handover
+  const eligible = (u: OrgUserRecord) => {
+    if (!target || u.id === target.id || u.employment_status !== 'active') return false
+    if (!needsManager) return true
+    if (u.role === 'operator' && !u.is_admin && !u.is_hr) return false
+    const seen = new Set([target.id])
+    let current: OrgUserRecord | undefined = u
+    while (current) {
+      if (seen.has(current.id)) return false
+      seen.add(current.id)
+      const parentId: number | null | undefined = current.supervisor_id
+      current = users.find(x => x.id === parentId)
+    }
+    return true
+  }
   return (
     <Modal title={`离职 / 调出停用交接：${target?.display_name || ''}`} open={Boolean(target)} onCancel={onClose} onOk={handleDeactivate} confirmLoading={submitting}>
       <Form form={form} layout="vertical" style={{ marginTop: 10 }}>
         <Form.Item name="employment_status" label="变更状态" rules={[{ required: true }]}>
           <Select options={[{ label: '离职停用', value: 'resigned' }, { label: '调出事业部', value: 'transferred_out' }]} />
         </Form.Item>
-        <Form.Item name="handover_to_user_id" label="在途待办、督办与下属交接给（有未闭环事项时必填）">
+        <Form.Item name="handover_to_user_id" label="在途整改、督办和下属交接给"
+          rules={[{ required: needsManager, message: '请选择在职主管或管理层' }]}
+          extra={needsManager ? '涉及下属、督办或审批，须选非下属的在职主管或管理层，不能自批。每日自动待办单独归档。' : '有在途整改时必填。每日自动待办单独归档，无需交接。'}>
           <Select
             allowClear
             showSearch
             optionFilterProp="label"
             options={users
-              .filter((u) => u.employment_status === 'active' && u.id !== target?.id)
+              .filter(eligible)
               .map((u) => ({ value: u.id, label: `${u.display_name}（${u.department_name || ''}）` }))}
           />
         </Form.Item>

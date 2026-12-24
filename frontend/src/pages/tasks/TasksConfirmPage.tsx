@@ -1,5 +1,5 @@
 import { byText, byDate } from '../../utils/tableSort'
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   ArrowRightOutlined,
   CheckCircleOutlined,
@@ -9,7 +9,6 @@ import {
   SearchOutlined,
   SnippetsOutlined,
 } from '@ant-design/icons'
-import { useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
   Button,
@@ -30,7 +29,6 @@ import type { ColumnsType } from 'antd/es/table'
 import { TodoCheck, TodoOrigin, TodoProgress, useTodoActions } from '../../components/shared/TodoActions'
 import { apiFetch } from '../../api/client'
 import {
-  invalidateTasksQueries,
   useFloatingTodoSummary,
   useTaskAssignees,
   useTaskItems,
@@ -48,12 +46,10 @@ import { TaskStatusDistribution } from './components/TaskStatusDistribution'
 
 export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
   initialSubtab = 'items',
-  refreshTick = 0,
   onJumpToData,
   onTaskCreated,
 }) => {
   const { user } = useAuth()
-  const queryClient = useQueryClient()
   const { navigate, setFocus } = useGlobalFilter()
   const isSupPlus = Boolean(user?.can_dispatch)
 
@@ -62,19 +58,21 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
     setActiveTab(initialSubtab)
   }, [initialSubtab])
 
-  const [statusFilter, setStatusFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState('open')
   const [catFilter, setCatFilter] = useState('all')
   const [overdueOnly, setOverdueOnly] = useState(false)
   const [taskSearchInput, setTaskSearchInput] = useState('')
   const [taskSearch, setTaskSearch] = useState('')
 
+  const dispatchLock = useRef(false)
+  const [dispatching, setDispatching] = useState(false)
   const [quickOpen, setQuickOpen] = useState(false)
   const [quickForm] = Form.useForm()
   const [pasteOpen, setPasteOpen] = useState(false)
   const [pasteForm] = Form.useForm()
   const [pasteResult, setPasteResult] = useState<{
     created_count: number
-    unmatched?: { line: number; owner: string; reason: string }[]
+    unmatched?: { line: number; owner: string; reason: string; raw_line: string }[]
   } | null>(null)
   const [statusModal, setStatusModal] = useState<{
     item: FloatingTodoItem
@@ -95,18 +93,14 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
     source_category: catFilter,
     overdue_only: overdueOnly,
     search: taskSearch,
-  })
+  }, activeTab === 'items')
+  const reviewItems = useTaskItems({
+    status_filter: 'all', source_category: 'all', overdue_only: false, search: '',
+  }, activeTab === 'review')
   const reviewQuery = useTaskReviewStats()
   const assigneesQuery = useTaskAssignees()
 
-  useEffect(() => {
-    if (refreshTick > 0) invalidateTasksQueries(queryClient)
-  }, [refreshTick, queryClient])
-
-  const refreshAll = () => {
-    invalidateTasksQueries(queryClient)
-    onTaskCreated?.()
-  }
+  const refreshAll = () => onTaskCreated?.()
 
   const handleJump = (item: FloatingTodoItem) => {
     if (onJumpToData) {
@@ -162,33 +156,30 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
     }
   }
 
-  const handleQuickCreate = async () => {
-    const vals = await quickForm.validateFields()
+  const submitDispatch = async (paste: boolean) => {
+    if (dispatchLock.current) return
+    dispatchLock.current = true
+    setDispatching(true)
     try {
-      const res = await apiFetch<{ assignee_name: string }>('/api/tasks/quick-create', { method: 'POST', body: vals })
-      message.success(`已创建整改待办，责任人：${res.assignee_name}`)
-      setQuickOpen(false)
-      quickForm.resetFields()
+      const vals = await (paste ? pasteForm : quickForm).validateFields()
+      if (paste) {
+        const res = await apiFetch<NonNullable<typeof pasteResult>>('/api/tasks/paste-split', { method: 'POST', body: vals })
+        setPasteResult(res)
+        pasteForm.setFieldValue('raw_text', (res.unmatched ?? []).map(row => row.raw_line).join('\n'))
+        if (!res.unmatched?.length) setPasteOpen(false)
+        message.success(`成功拆分 ${res.created_count} 条待办${res.unmatched?.length ? `，${res.unmatched.length} 行未匹配需人工核对` : ''}`)
+      } else {
+        const res = await apiFetch<{ assignee_name: string }>('/api/tasks/quick-create', { method: 'POST', body: vals })
+        message.success(`已创建整改待办，责任人：${res.assignee_name}`)
+        setQuickOpen(false)
+        quickForm.resetFields()
+      }
       refreshAll()
     } catch (e: any) {
-      message.error(e.message || '新建失败')
-    }
-  }
-
-  const handlePasteSplit = async () => {
-    const vals = await pasteForm.validateFields()
-    try {
-      const res = await apiFetch<{
-        created_count: number
-        unmatched?: { line: number; owner: string; reason: string }[]
-      }>('/api/tasks/paste-split', { method: 'POST', body: vals })
-      setPasteResult(res)
-      message.success(
-        `成功拆分 ${res.created_count} 条待办${res.unmatched?.length ? `，${res.unmatched.length} 行未匹配需人工核对` : ''}`,
-      )
-      refreshAll()
-    } catch (e: any) {
-      message.error(e.message || '拆单失败')
+      if (!e.errorFields) message.error(e.message || (paste ? '拆单失败' : '新建失败'))
+    } finally {
+      dispatchLock.current = false
+      setDispatching(false)
     }
   }
 
@@ -416,6 +407,7 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
                           { value: 'submitted', label: '待验收' },
                           { value: 'returned', label: '已退回' },
                           { value: 'verified', label: '已闭环' },
+                          { value: 'failed_archived', label: '已归档' },
                         ]}
                       />
                       <Checkbox checked={overdueOnly} onChange={(e) => setOverdueOnly(e.target.checked)}>
@@ -438,7 +430,7 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
                           icon={<SnippetsOutlined />}
                           onClick={() => {
                             setPasteResult(null)
-                            pasteForm.setFieldsValue({ deadline_days: 2, raw_text: '' })
+                            pasteForm.setFieldsValue({ deadline_days: 1, raw_text: '' })
                             setPasteOpen(true)
                           }}
                         >
@@ -453,7 +445,7 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
                           quickForm.setFieldsValue({
                             assignee_name: isSupPlus ? undefined : user?.display_name,
                             source_category: 'manual',
-                            deadline_days: 2,
+                            deadline_days: 1,
                           })
                           setQuickOpen(true)
                         }}
@@ -549,9 +541,8 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
               children: (
                 <TasksReviewTab
                   reviewData={reviewQuery.data}
-                  items={itemsQuery.data?.items.filter(item => !item.is_daily_routine)}
-                  itemsComplete={statusFilter === 'all' && catFilter === 'all' && !overdueOnly && !taskSearch
-                    && !itemsQuery.isPlaceholderData && !itemsQuery.isError && !itemsQuery.isLoading}
+                  items={reviewItems.data?.items.filter(item => !item.is_daily_routine)}
+                  itemsComplete={reviewItems.isSuccess && !reviewItems.isPlaceholderData}
                   onJumpToData={handleJump}
                   isLoading={reviewQuery.isLoading}
                   isError={reviewQuery.isError}
@@ -565,8 +556,9 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
         />
       </div>
 
-      <Modal title={isSupPlus ? '快速派发整改待办' : '新建本人自查待办'} open={quickOpen} onCancel={() => setQuickOpen(false)} onOk={handleQuickCreate} okText="确认创建">
-        <Form form={quickForm} layout="vertical">
+      <Modal title={isSupPlus ? '快速派发整改待办' : '新建本人自查待办'} open={quickOpen} confirmLoading={dispatching}
+        onCancel={() => { if (!dispatching) setQuickOpen(false) }} onOk={() => submitDispatch(false)} okText="确认创建">
+        <Form form={quickForm} layout="vertical" disabled={dispatching}>
           {isSupPlus && (
             <Form.Item name="assignee_name" label="指派责任人（仅展示权限范围内在职同事）" rules={[{ required: true, message: '请选择责任人' }]}>
               <Select
@@ -580,7 +572,7 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
           <Form.Item name="source_category" label="问题来源分类">
             <Select options={Object.entries(SOURCE_CATEGORY_META).map(([k, v]) => ({ value: k, label: v.label }))} />
           </Form.Item>
-          <Form.Item name="title" label="整改事项标题" rules={[{ required: true, min: 2, message: '请输入至少 2 个字' }]}>
+          <Form.Item name="title" label="整改事项标题" rules={[{ required: true, min: 2, transform: v => v?.trim(), message: '请输入至少 2 个字' }]}>
             <Input placeholder="例如：压降泰国主力店营销费率并清理亏损 SKU" />
           </Form.Item>
           <Space style={{ width: '100%' }} size={8}>
@@ -599,7 +591,8 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
               <Input placeholder="如 -2.5%" />
             </Form.Item>
           </Space>
-          <Form.Item name="deadline_days" label="截止期限（北京时间目标日 23:59）">
+          <Form.Item name="deadline_days" label="截止期限（北京时间目标日 23:59）"
+            rules={[{ required: true, type: 'integer', min: 1, max: 30, message: '请输入 1–30 的整数天数' }]}>
             <InputNumber min={1} max={30} addonAfter="天内" style={{ width: 160 }} />
           </Form.Item>
           <Form.Item name="note" label="整改要求说明（选填）">
@@ -608,18 +601,20 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
         </Form>
       </Modal>
 
-      <Modal title="粘贴表格多行自动认人拆单" open={pasteOpen} onCancel={() => setPasteOpen(false)} onOk={handlePasteSplit} okText="识别并拆单" width={620}>
+      <Modal title="粘贴表格多行自动认人拆单" open={pasteOpen} confirmLoading={dispatching}
+        onCancel={() => { if (!dispatching) setPasteOpen(false) }} onOk={() => submitDispatch(true)} okText="识别并拆单" width={620}>
         <Alert
           type="info"
           showIcon
           style={{ marginBottom: 10, fontSize: 12 }}
           message="支持从 Excel / 钉钉表直接复制多行（按制表符或英文逗号分列：责任人, 店铺, SKU, 整改事项），未匹配在职花名册的行绝不生成无主单。"
         />
-        <Form form={pasteForm} layout="vertical">
-          <Form.Item name="deadline_days" label="统一截止期限">
+        <Form form={pasteForm} layout="vertical" disabled={dispatching}>
+          <Form.Item name="deadline_days" label="统一截止期限"
+            rules={[{ required: true, type: 'integer', min: 1, max: 14, message: '请输入 1–14 的整数天数' }]}>
             <InputNumber min={1} max={14} addonAfter="天内" style={{ width: 150 }} />
           </Form.Item>
-          <Form.Item name="raw_text" label="粘贴明细行" rules={[{ required: true, message: '请粘贴至少 1 行内容' }]}>
+          <Form.Item name="raw_text" label="粘贴明细行" rules={[{ required: true, whitespace: true, message: '请粘贴至少 1 行内容' }]}>
             <Input.TextArea rows={6} placeholder="张三, SH-TH-主力店, HZ-TH-1001, 压缩广告高耗词，将毛利回拉至 6% 以上" />
           </Form.Item>
         </Form>
@@ -653,7 +648,7 @@ export const TasksConfirmPage: React.FC<WorkbenchPageProps> = ({
           <Form.Item name="extra_days" label="申请顺延天数" rules={[{ required: true }]}>
             <InputNumber min={1} max={14} addonAfter="天" style={{ width: 150 }} />
           </Form.Item>
-          <Form.Item name="reason" label="延期理由（至少 3 个字）" rules={[{ required: true, min: 3, message: '请写明延期理由' }]}>
+          <Form.Item name="reason" label="延期理由（至少 3 个字）" rules={[{ required: true, min: 3, transform: v => v?.trim(), message: '请写明延期理由' }]}>
             <Input.TextArea rows={3} placeholder="例如：当前大促锁价窗口，活动结束后立即改价并复核" />
           </Form.Item>
         </Form>
