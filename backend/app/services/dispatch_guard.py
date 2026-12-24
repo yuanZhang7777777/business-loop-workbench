@@ -9,9 +9,17 @@ from ..scope import DataScope
 from .response_cache import CLOSED_WORK_ITEM_STATUSES
 
 
-def panel_owner(db: Session, scope: DataScope, target, assignee) -> str:
-    # 旧客户端以原责任人定位。新客户端即使改派或销售员缺失也保留原始归属。
-    seller = (target.extra or {}).get("seller", assignee.display_name)
+def is_panel_source(ref_key, data_page, source_tab) -> bool:
+    return str(ref_key or "").strip().startswith("sku_panel:") or any(
+        str(page or "").strip() == "pallet.panel_trend" for page in (data_page, source_tab)
+    )
+
+
+def panel_owner(db: Session, scope: DataScope, target) -> str | None:
+    # 旧客户端未提供销售员，不能把改派后的责任人冻结成原销售员。
+    if "seller" not in (target.extra or {}):
+        return None
+    seller = target.extra["seller"]
     if not isinstance(seller, str) or not seller.strip():
         return ""
     match = resolve_erp_owner(db, seller)

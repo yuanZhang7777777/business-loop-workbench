@@ -14,6 +14,23 @@ function callback(client, code, name, additions = {}) {
 }
 
 const floating = ['tasks', 'floating-summary', 7]
+test('C07 plugin dispatch passes the full ERP alias to the modal', () => {
+  const page = source('pages/pallet/PanelTrendPluginPage.tsx')
+  const code = page.slice(page.indexOf('const PLUGIN_SOURCE'), page.indexOf('export const PanelTrendPluginPage')) +
+    page.slice(page.indexOf('  const handlePluginDispatch'), page.indexOf('  const latestDay ='))
+  let draft
+  const dispatch = callback(null, code, 'handlePluginDispatch', {
+    user: { role: 'manager' }, COUNTRY_CN: { TH: '泰国' }, readyInfo: null, statusData: null,
+    setDispatchTargets: rows => { draft = rows[0] }, setDispatchOpen: noop,
+  })
+  for (const seller of ['合成运营甲(TH)', '合成运营甲（站点）']) {
+    dispatch({ seller, country: '泰国', sku: 'SYN-ALIAS', metrics: { latestTurnover: 110 } })
+    assert.equal(draft.extra.seller, seller)
+    assert.equal(draft.assignee_name, seller)
+    assert.ok(draft.ref_key.endsWith(':' + seller))
+  }
+})
+
 for (const warm of [true, false]) {
   test('C10 consecutive writes refresh latest data, warm=' + warm, async () => {
     const client = new QueryClient()

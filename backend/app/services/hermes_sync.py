@@ -20,6 +20,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
@@ -232,8 +233,8 @@ def _run_layer2_reconciliation(
     }
 
 
-def _load_status_setting(db: Session) -> dict[str, Any]:
-    row = db.get(SystemSetting, WAREHOUSE_SYNC_SETTING_KEY)
+def _load_status_setting(db: Session, *, for_update: bool = False) -> dict[str, Any]:
+    row = db.get(SystemSetting, WAREHOUSE_SYNC_SETTING_KEY, populate_existing=for_update, with_for_update=for_update)
     if not row or not row.value_json:
         return {}
     try:
@@ -300,7 +301,7 @@ def _record_rejected_sync(
 ) -> None:
     """在独立新事务中记录被拒原因与审计，严格保留上一次成功同步状态与旧数据。"""
     try:
-        existing = _load_status_setting(db)
+        existing = _load_status_setting(db, for_update=True)
         existing["last_error"] = reason[:240]
         _save_status_setting(db, existing, updated_by=actor_name)
         _write_sync_audit(
@@ -502,6 +503,7 @@ def import_bundle(
             core_owners = sorted({str(v) for v in dept_owner_map.values() if v and str(v) not in set(transition_owners)})
 
             status_payload = {
+                "import_id": uuid4().hex,  # 与十表同事务提交，同秒重导相同文件也能区分。
                 "mode": "warehouse", "schema_version": schema_version, "synced_at": synced_at_iso,
                 "extracted_at": extracted_at, "data_as_of": data_as_of, "coverage": coverage,
                 "table_counts": counts_copy, "owner_match": owner_match, "reconciliation": reconciliation,

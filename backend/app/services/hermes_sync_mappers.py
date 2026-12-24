@@ -36,6 +36,7 @@ from ..models import (
     WorkItem,
 )
 from .hermes_bundle_schema import BUNDLE_TO_DB_TABLE, TABLE_COLUMNS
+from .task_closure import dispatch_candidate
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _CLOSED_WORK_ITEM_STATUSES: tuple[str, ...] = ("verified", "failed_archived")
@@ -612,52 +613,20 @@ def refresh_erp_shop_anomalies(db: Session, collector: SyncCollector, now_utc: d
 
 
 def backfill_dispatched_item_ids(db: Session) -> dict[str, int]:
-    """按 §4.5.6 步骤 6 回填 sku_pallet_records 与 loss_order_details 的 dispatched_item_id。"""
-    sku_items = list(
-        db.execute(
-            select(WorkItem.id, WorkItem.sku, WorkItem.country)
-            .where(
-                WorkItem.status.notin_(_CLOSED_WORK_ITEM_STATUSES),
-                WorkItem.source_category.in_(("pallet_accrual", "inventory_alert", "clearance_lag")),
-                WorkItem.sku != "",
-            )
-            .order_by(WorkItem.id.desc())
-        ).all()
-    )
-    sku_map: dict[tuple[str, str], int] = {}
-    for wid, sku, ctry in sku_items:
-        sku_map.setdefault((str(sku), str(ctry or "")), int(wid))
-
-    sku_updated = 0
-    for (sku, ctry), wid in sku_map.items():
-        stmt = update(SkuPalletRecord).where(SkuPalletRecord.sku == sku)
-        if ctry:
-            stmt = stmt.where(SkuPalletRecord.country == ctry)
-        sku_updated += int(db.execute(stmt.values(dispatched_item_id=wid)).rowcount or 0)
-
-    loss_items = list(
-        db.execute(
-            select(WorkItem.id, WorkItem.shop_name, WorkItem.sku)
-            .where(
-                WorkItem.status.notin_(_CLOSED_WORK_ITEM_STATUSES),
-                WorkItem.source_category == "loss_order",
-                WorkItem.shop_name != "",
-                WorkItem.sku != "",
-            )
-            .order_by(WorkItem.id.desc())
-        ).all()
-    )
-    loss_map: dict[tuple[str, str], int] = {}
-    for wid, shop_name, sku in loss_items:
-        loss_map.setdefault((str(shop_name), str(sku)), int(wid))
-
-    loss_updated = 0
-    for (shop_name, sku), wid in loss_map.items():
-        res = db.execute(
-            update(LossOrderDetail)
-            .where(LossOrderDetail.shop_name == shop_name, LossOrderDetail.sku == sku)
-            .values(dispatched_item_id=wid)
-        )
-        loss_updated += int(res.rowcount or 0)
-
-    return {"sku_pallet_records": sku_updated, "loss_order_details": loss_updated}
+    """新批次仅回填业务身份唯一的明细，同一行优先保留最新在途单。"""
+    counts = {"sku_pallet_records": 0, "loss_order_details": 0}
+    items = select(WorkItem).where(
+        WorkItem.status.notin_(_CLOSED_WORK_ITEM_STATUSES), WorkItem.sku != "",
+        WorkItem.source_category.in_(("pallet_accrual", "inventory_alert", "clearance_lag", "loss_order")),
+    ).order_by(WorkItem.id.desc())
+    for wi in db.scalars(items):
+        candidate = dispatch_candidate(wi)
+        if not candidate:
+            continue
+        model, unique_id = candidate
+        stmt = update(model).where(model.id == unique_id, model.dispatched_item_id.is_(None))
+        if model is SkuPalletRecord:
+            stmt = stmt.values(updated_at=model.updated_at)
+        result = db.execute(stmt.values(dispatched_item_id=wi.id).execution_options(synchronize_session=False))
+        counts[model.__tablename__] += int(result.rowcount or 0)
+    return counts

@@ -30,9 +30,6 @@ const toCountryCode = (raw?: string): string => {
   return CN_TO_CODE[s] || (CODE_TO_CN[s.toUpperCase()] ? s.toUpperCase() : s)
 }
 
-const stripSellerSuffix = (raw?: string): string =>
-  (raw || '').trim().replace(/(?:\s*[（(][^()（）]*[)）])+$/u, '').trim()
-
 const buildSafeRefKey = (raw: string): string => {
   if (raw.length <= 110) return raw
   let h = 0x811c9dc5
@@ -128,11 +125,12 @@ export const PanelTrendPluginPage: React.FC<WorkbenchPageProps> = ({ onTaskCreat
       const margin = asNum(m.fin30dPreDeadMargin)
       const turnover = asNum(m.latestTurnover)
       const val = asNum(m.latestVal)
-      const seller = stripSellerSuffix(payload.seller)
+      // 括号可能属于完整 ERP 别名，由服务端先做精确匹配。
+      const seller = typeof payload.seller === 'string' ? payload.seller : ''
       const assignee =
         user?.role === 'operator'
           ? user.display_name
-          : seller || stripSellerSuffix(payload.supervisor) || ''
+          : seller.trim() || payload.supervisor?.trim() || ''
       const countryCode = toCountryCode(payload.country)
       const countryLabel = (payload.country || countryCode || '未知站点').trim()
       const bizGroup = (payload.bizGroup || '').trim()

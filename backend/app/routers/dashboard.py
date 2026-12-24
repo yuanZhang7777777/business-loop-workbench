@@ -45,7 +45,7 @@ from ..query_filters import (
 from ..scope import DataScope, resolve_data_scope
 from ..security import get_current_user, is_supervisor_plus, require_supervisor_plus
 from ..services.dashboard_sku_sort import sku_order, sort_skus
-from ..services.dispatch_guard import dispatch_record, link_dispatch_record, panel_owner
+from ..services.dispatch_guard import dispatch_record, is_panel_source, link_dispatch_record, panel_owner
 from ..services.risk_metrics import RADAR_METRICS, freeze_risk, shop_margin
 from ..services.clearance_ledger import LEDGER_FIELDS, ledger_page as page_ledger, ledger_source
 from ..services.cockpit_common import parse_iso_date_or_422
@@ -1457,7 +1457,9 @@ def dispatch_from_dashboard(
     db: Session = Depends(get_db),
 ):
     """看板一键发起整改流转（主管/经理可向团队派单；一线运营可将本人名下异常加入我的待办）。"""
+    payload.source_tab = (payload.source_tab or "").strip()
     for t in payload.targets:
+        t.data_page = (t.data_page or "").strip()
         if t.extra is not None:
             extra_bytes = len(json.dumps(t.extra, ensure_ascii=False).encode("utf-8"))
             if extra_bytes > MAX_EXTRA_BYTES:
@@ -1509,10 +1511,10 @@ def dispatch_from_dashboard(
         if scope.user_ids is not None and assignee.id not in scope.user_ids:
             raise HTTPException(status_code=403, detail=f"无权向本团队外成员「{assignee.display_name}」派单")
 
-        is_panel = ref_key.startswith("sku_panel:") or t.data_page == "pallet.panel_trend"
+        is_panel = is_panel_source(ref_key, t.data_page, payload.source_tab)
         if is_panel:
             t.source_category = "inventory_alert"
-            seller = panel_owner(db, scope, t, assignee)
+            seller = panel_owner(db, scope, t)
         record = dispatch_record(db, scope, t, assignee)
         if ref_key:
             biz_key = f"snap:{ref_key}"
@@ -1532,13 +1534,12 @@ def dispatch_from_dashboard(
         }
         if record is not None:
             metrics_payload["_record_identity"] = record_identity(record)
-        if is_panel:
+        if is_panel and seller is not None:
             metrics_payload["_panel_owner"] = seller
         if ref_key:
             metrics_payload["ref_key"] = ref_key
-        clean_data_page = (t.data_page or "").strip()
-        if clean_data_page:
-            metrics_payload["data_page"] = clean_data_page
+        if t.data_page:
+            metrics_payload["data_page"] = t.data_page
         clean_highlight = (t.highlight_key or "").strip()
         if clean_highlight:
             metrics_payload["highlight_key"] = clean_highlight

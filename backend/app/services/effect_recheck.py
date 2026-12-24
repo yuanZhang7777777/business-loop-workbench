@@ -21,6 +21,7 @@ from ..models import (
     ShopListingMetric, SkuPalletRecord, SystemSetting, WorkItem,
 )
 from .dashboard_losses import latest_f01_date, order_loss_totals
+from .dispatch_guard import is_panel_source
 from .effect_evidence import (
     bj_date as _bj_date, has_verified_effect as has_verified_effect, pending_effect_items,
     record_effect, task_metrics, valid_day,
@@ -91,11 +92,10 @@ def _compare(cur: float, base: float | None, *, higher_better: bool = False, tol
 
 def _load_meta(wi: WorkItem) -> tuple[dict[str, Any], str]:
     metrics = task_metrics(wi)
-    extra = metrics.get("extra") if isinstance(metrics.get("extra"), dict) else {}
     rk = str(metrics.get("ref_key") or "").strip()
     if not rk and (wi.business_key or "").startswith("snap:"):
         rk = wi.business_key[5:].strip()
-    return extra, rk
+    return metrics, rk
 
 
 def _turnover(rec: SkuPalletRecord, onhand: int | None = None) -> float | None:
@@ -306,12 +306,11 @@ def _eval_inventory_alert(ctx: _RecheckCtx, wi: WorkItem, extra: dict[str, Any],
     if g := _guard(ctx.pallet_date, created_bj, force):
         return g
     metrics = task_metrics(wi)
-    if rk.startswith("sku_panel:") or metrics.get("data_page") == "pallet.panel_trend":
+    if is_panel_source(rk, metrics.get("data_page"), metrics.get("source_tab")):
         source_day = _d10(extra.get("latestDay")) or _d10(rk.split(":")[1] if ":" in rk else "")
         if source_day and source_day >= ctx.pallet_date:
             return _SAME_DAY
-        owner = metrics.get("_panel_owner", extra.get("seller", wi.original_assignee_name))
-        rec = find_panel_record(ctx.db, wi, owner, legacy="seller" not in extra)
+        rec = find_panel_record(ctx.db, wi, metrics.get("_panel_owner"), legacy="seller" not in extra)
         if not rec:
             return _NO_DATA
         margin = _first_f(extra.get("fin30dPreDeadMargin"), _parse_rx(_PCT_RE, wi.baseline_metric_value))
@@ -404,9 +403,10 @@ def recheck_pending_work_items(db: Session, *, force: bool = False, actor_name: 
         return summary
     ctx, actor_clean = _RecheckCtx.build(db), (actor_name or "系统自动回验").strip()[:80]
     for wi in items:
-        extra, rk = _load_meta(wi)
+        metrics, rk = _load_meta(wi)
+        extra = metrics.get("extra") if isinstance(metrics.get("extra"), dict) else {}
         fn = _EVALUATORS.get((wi.source_category or "").strip())
-        if wi.source_category == "pallet_accrual" and (rk.startswith("sku_panel:") or task_metrics(wi).get("data_page") == "pallet.panel_trend"):
+        if wi.source_category == "pallet_accrual" and is_panel_source(rk, metrics.get("data_page"), metrics.get("source_tab")):
             fn = _eval_inventory_alert
         verified_day = _bj_date(wi.resolved_at) if wi.status == "verified" else ""
         cutoff = verified_day or _bj_date(wi.created_at)

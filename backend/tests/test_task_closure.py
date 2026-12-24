@@ -155,7 +155,9 @@ def test_concurrent_approval_and_verification_are_serialized(flow):
 
 
 @pytest.mark.parametrize("prior", ["pending", "returned", "in_progress"])
-def test_quick_undo_restores_only_released_records(flow, prior):
+@pytest.mark.parametrize("category", ["pallet_accrual", "loss_order"])
+@pytest.mark.parametrize("reassigned", [False, True])
+def test_quick_undo_restores_only_released_records(flow, prior, category, reassigned):
     from app.models import ExtensionRequest, LossOrderDetail
     from app.services.task_actions import single_action
 
@@ -165,26 +167,27 @@ def test_quick_undo_restores_only_released_records(flow, prior):
     old = ExtensionRequest(work_item_id=wi.id, applicant_id=ctx["op"].id, new_deadline_at=ext.new_deadline_at,
                            reason="历史申请", status="expired")
     db.add(old)
-    pairs = []
-    for i in range(2):
-        pallet = _add_pallet(db, f"SYN-{i}", dispatched_item_id=wi.id)
-        loss = LossOrderDetail(biz_date="2026-12-10", order_id=f"SYN-{i}", country="TH", platform="Shopee",
-                               goods_tier="纯小货", inventory_bucket="正常货盘", shop_name=wi.shop_name,
-                               supervisor_name=ctx["sup"].display_name, operator_name=ctx["op"].display_name,
-                               sku=pallet.sku, dispatched_item_id=wi.id)
-        db.add(loss)
-        pairs.append((pallet, loss))
+    wi.source_category = category
+    wi.metrics_json = '{"highlight_key":"SYN-ORDER"}' if category == "loss_order" else "{}"
+    pallet = _add_pallet(db, wi.sku, dispatched_item_id=wi.id)
+    loss = LossOrderDetail(biz_date="2026-12-10", order_id="SYN-ORDER", country="TH", platform="Shopee",
+                           goods_tier="纯小货", inventory_bucket="正常货盘", shop_name=wi.shop_name,
+                           supervisor_name=ctx["sup"].display_name, operator_name=ctx["op"].display_name,
+                           sku=wi.sku, dispatched_item_id=wi.id)
+    db.add(loss)
+    linked, unrelated = (loss, pallet) if category == "loss_order" else (pallet, loss)
     db.commit()
-    updated = pairs[0][0].updated_at
+    updated = pallet.updated_at
     assert single_action(db, ctx["op"], wi.id, "quick_done")["status"] == "verified"
     db.expire_all()
-    assert ext.status == "expired" and all(r.dispatched_item_id is None for pair in pairs for r in pair)
-    for r in pairs[1]:
-        r.dispatched_item_id = other.id
-    db.commit()
+    assert ext.status == "expired" and pallet.dispatched_item_id is loss.dispatched_item_id is None
+    if reassigned:
+        linked.dispatched_item_id = other.id
+        db.commit()
+        updated = pallet.updated_at
     assert single_action(db, ctx["op"], wi.id, "undo")["status"] == prior
     db.expire_all()
     assert wi.resolved_at is None and wi.note == "原备注"
-    assert all(r.dispatched_item_id == wi.id for r in pairs[0])
-    assert all(r.dispatched_item_id == other.id for r in pairs[1])
-    assert ext.status == "pending" and old.status == "expired" and pairs[0][0].updated_at == updated
+    assert linked.dispatched_item_id == (other.id if reassigned else wi.id)
+    assert unrelated.dispatched_item_id is None
+    assert ext.status == "pending" and old.status == "expired" and pallet.updated_at == updated

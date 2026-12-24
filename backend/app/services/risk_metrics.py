@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from ..models import ShipmentDailyMetric, SkuDailySaleMetric, SkuPalletRecord
+from ..models import ShipmentDailyMetric, SkuDailySaleMetric, SkuPalletRecord, User
 from ..query_filters import DashboardFilters, apply_ship_filters
 from ..scope import DataScope
 from .cockpit_common import CockpitFilters, apply_cockpit_filters
@@ -68,18 +68,27 @@ def country_match(a: str, b: str) -> bool:
 
 
 def find_panel_record(db, wi, owner, *, legacy: bool):
-    if not isinstance(owner, str) or not owner.strip() or not wi.country:
-        return None
-    # 旧卡缺少销售员字段，仅凭原责任人不能推定改派前归属，必须有原店铺且只匹配一行。
-    if legacy and not wi.shop_name:
+    if not wi.country:
         return None
     query = select(SkuPalletRecord).where(SkuPalletRecord.sku == wi.sku)
-    if not legacy:
-        query = query.where(SkuPalletRecord.operator_name == owner)
     if wi.shop_name:
         query = query.where(SkuPalletRecord.shop_name == wi.shop_name)
+    if legacy:
+        # 旧卡必须仍由原责任人持有，且店铺、SKU、站点合计只有一条；仅核对键，不读取他人指标。
+        if not wi.shop_name or not wi.assignee_id or owner not in (None, wi.original_assignee_name):
+            return None
+        user = db.get(User, wi.assignee_id)
+        if not user or user.employment_status != "active" or user.display_name != wi.original_assignee_name:
+            return None
+        owner = user.display_name
+        countries = db.scalars(query.with_only_columns(SkuPalletRecord.country))
+        if sum(country_match(country, wi.country) for country in countries) != 1:
+            return None
+    if not isinstance(owner, str) or not owner.strip():
+        return None
+    query = query.where(SkuPalletRecord.operator_name == owner)
     matches = [r for r in db.scalars(query) if country_match(r.country, wi.country)]
-    return matches[0] if len(matches) == 1 and matches[0].operator_name == owner else None
+    return matches[0] if len(matches) == 1 else None
 
 
 def evaluate_panel_margin(rec, margin, day):
