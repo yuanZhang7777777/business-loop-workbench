@@ -27,7 +27,8 @@ from ..services.effect_evidence import has_verified_effect, task_metrics
 from ..services.response_cache import CLOSED_WORK_ITEM_STATUSES
 from ..services.routine_todos import refresh_routine_todos
 from ..services.task_actions import action_flags, batch_action, can_verify, single_action, today_progress
-from ..services.task_closure import lock_work_item, pending_extension_clause
+from ..services.task_closure import lock_work_item
+from ..services.floating_summary import floating_extensions, floating_items
 from ..time_utils import bj_deadline_end_of_day, bj_today
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
@@ -400,58 +401,30 @@ def get_floating_todo_summary(
     refresh_routine_todos(db)
     now = utcnow()
     scope = resolve_data_scope(db, user)
-    user_map = {u.id: u for u in db.scalars(select(User))}
-
-    all_open = list(
-        db.scalars(
-            select(WorkItem)
-            .where(WorkItem.status.notin_(CLOSED_WORK_ITEM_STATUSES))
-            .order_by(WorkItem.id.desc())
-        )
-    )
-    scoped = _scoped_items(all_open, scope)
-
-    pending_exts_all = list(db.scalars(select(ExtensionRequest).where(pending_extension_clause()).order_by(ExtensionRequest.id.desc())))
-    pending_ext_item_ids = {ex.work_item_id for ex in pending_exts_all}
+    cap = 40
+    scoped, total, overdue, todo, verify = floating_items(db, user, scope, now, cap)
+    pending_ids, extensions, wi_map, ext_count = floating_extensions(db, user, scoped)
+    user_map = {u.id: u for u in db.execute(select(User.id, User.display_name))}
     events_map = _load_events_map(db, [w.id for w in scoped])
-
-    status_rank = {"returned": 0, "pending": 1, "in_progress": 2, "submitted": 3}
-    all_rect = [
-        _serialize_item(w, user_map, now, current_user=user, events_map=events_map, pending_ext_ids=pending_ext_item_ids)
+    cards = [
+        _serialize_item(w, user_map, now, current_user=user, events_map=events_map, pending_ext_ids=pending_ids)
         for w in scoped
     ]
-    all_rect.sort(key=lambda x: (0 if x["is_overdue"] else 1, status_rank.get(x["status"], 9), -x["id"]))
-
-    my_todo_tasks = [x for x in all_rect if x["assignee_id"] == user.id and x["status"] in {"pending", "in_progress", "returned"}]
-    to_verify_tasks = [x for x in all_rect if "verify" in x["allowed_actions"]]
-
-    wi_map = {w.id: w for w in all_open}
-    my_pending_extensions = []
-    for ex in pending_exts_all:
-        ser = _serialize_extension(ex, wi_map, user_map, user)
-        if ser["can_decide"]:
-            my_pending_extensions.append(ser)
-
-    cap = 40
-    overdue_count = sum(1 for x in all_rect if x["is_overdue"])
-    if is_supervisor_plus(user):
-        actionable_badge = len(my_todo_tasks) + len(to_verify_tasks) + len(my_pending_extensions)
-    else:
-        actionable_badge = len(my_todo_tasks)
-
+    mine = [x for x in cards if x["assignee_id"] == user.id and x["status"] in {"pending", "in_progress", "returned"}]
+    reviews = [x for x in cards if "verify" in x["allowed_actions"]]
     return {
-        "open_task_count": len(all_rect),
-        "today_progress": today_progress(db, user, len(my_todo_tasks)),
-        "my_todo_count": len(my_todo_tasks),
-        "to_verify_count": len(to_verify_tasks),
-        "pending_extension_count": len(my_pending_extensions),
-        "overdue_count": overdue_count,
-        "total_badge_count": actionable_badge,
-        "truncated": len(all_rect) > cap,
-        "my_todo_tasks": my_todo_tasks[:cap],
-        "to_verify_tasks": to_verify_tasks[:cap],
-        "pending_extensions": my_pending_extensions[:20],
-        "open_tasks": all_rect[:cap],
+        "open_task_count": total,
+        "today_progress": today_progress(db, user, todo),
+        "my_todo_count": todo,
+        "to_verify_count": verify,
+        "pending_extension_count": ext_count,
+        "overdue_count": overdue,
+        "total_badge_count": todo + verify + ext_count if is_supervisor_plus(user) else todo,
+        "truncated": total > cap,
+        "my_todo_tasks": mine[:cap],
+        "to_verify_tasks": reviews[:cap],
+        "pending_extensions": [_serialize_extension(ex, wi_map, user_map, user) for ex in extensions],
+        "open_tasks": cards[:cap],
         "data_scope": scope.to_dict(),
     }
 

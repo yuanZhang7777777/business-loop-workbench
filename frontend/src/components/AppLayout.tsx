@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import {
   CheckSquareOutlined,
   FolderOutlined,
+  InfoCircleOutlined,
   KeyOutlined,
   LogoutOutlined,
   MenuOutlined,
@@ -17,7 +18,7 @@ import { getDomainKeyForPage, PAGE_TITLES } from '../app/routes'
 import { useAuth } from '../context/AuthContext'
 import type { DataFreshnessInfo, PageKey } from '../types/navigation'
 import { formatBJ } from '../utils/format'
-import { SupervisorContextBanner } from './shared'
+import { DataGlossaryDrawer, SupervisorContextBanner } from './shared'
 
 const { Header, Sider, Content } = Layout
 
@@ -65,6 +66,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   const { user, dingtalkDryRun, devQuickLogin, devUsers, devSwitch, logout } = useAuth()
   const [switching, setSwitching] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
+  const [glossaryOpen, setGlossaryOpen] = useState(false)
 
   const onSelectPage = (page: PageKey) => {
     setNavOpen(false)
@@ -258,8 +260,25 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
       </Sider>
   )
 
+  const glossaryButton = (
+    <Tooltip title="查看数据口径">
+      <Button
+        size="small"
+        type="text"
+        aria-label="数据口径"
+        aria-haspopup="dialog"
+        aria-expanded={glossaryOpen}
+        icon={<InfoCircleOutlined />}
+        onClick={() => setGlossaryOpen(true)}
+      >
+        {!compact && <span className="wb-btn-label-lg">数据口径</span>}
+      </Button>
+    </Tooltip>
+  )
+
   const actions = (
     <div className="wb-header-right">
+      {!compact && glossaryButton}
       <Tooltip title="查看当前岗位 3 步使用指引">
         <Button
           size="small"
@@ -401,6 +420,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
             )}
           </div>
 
+          {compact && glossaryButton}
           {compact ? (
             <Button aria-pressed={drawerOpen} icon={<CheckSquareOutlined />} onClick={onToggleDrawer}>
               待办{todoBadgeCount > 0 ? ` (${todoBadgeCount})` : ''}
@@ -408,6 +428,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           ) : actions}
         </Header>
 
+        {user && (
+          <DataGlossaryDrawer key={activePage} activePage={activePage} user={user} freshness={freshness}
+            open={glossaryOpen} onClose={() => setGlossaryOpen(false)} />
+        )}
         <Content className={`wb-main-content${drawerOpen ? ' drawer-docked' : ''}`}>
           {compact && <SupervisorContextBanner />}
           {children}

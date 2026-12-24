@@ -105,6 +105,8 @@ def init_db(target_engine=None) -> None:
     ]
     composite_index_specs: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         ("shipment_daily_metrics", "ix_ship_scope_date_op", ("scope_profile", "biz_date", "operator_name")),
+        ("shipment_daily_metrics", "ix_ship_scope_op_platform_sup",
+         ("scope_profile", "operator_name", "platform", "supervisor_name", "unit_name")),
         ("shipment_daily_metrics", "ix_ship_date_wh_op", ("biz_date", "warehouse_type", "operator_name")),
         ("loss_order_details", "ix_loss_scope_date_op", ("scope_profile", "biz_date", "operator_name")),
         ("loss_order_details", "ix_loss_scope_date_sup", ("scope_profile", "biz_date", "supervisor_name")),

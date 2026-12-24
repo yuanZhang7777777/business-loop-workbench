@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
 from typing import Any
 
 from sqlalchemy import case, func, select
@@ -31,58 +30,29 @@ from .cockpit_metrics import (
 # 端点 1：/api/dashboard/cockpit/summary（meta + 板块 1 + 板块 2）
 # ============================================================================
 
-def _aggregate_orders_period(
-    db: Session,
-    scope: DataScope,
-    f: CockpitFilters,
-    start_date: str,
-    end_date: str,
-) -> dict[str, dict[str, Any]]:
-    wh_expr = _warehouse_case(OrderDailyMetric).label("wh_key")
-    q = (
-        select(
-            wh_expr,
-            func.count(OrderDailyMetric.id).label("row_cnt"),
-            func.coalesce(func.sum(OrderDailyMetric.order_cnt), 0).label("order_cnt"),
-            func.coalesce(func.sum(OrderDailyMetric.order_amount_cny), 0.0).label("order_amount_cny"),
-            func.coalesce(func.sum(OrderDailyMetric.revised_profit_cny), 0.0).label("revised_profit_cny"),
-            func.coalesce(func.sum(OrderDailyMetric.loss_order_cnt), 0).label("loss_order_cnt"),
-            func.coalesce(func.sum(OrderDailyMetric.loss_amount_cny), 0.0).label("loss_amount_cny"),
-        )
-        .where(OrderDailyMetric.biz_date >= start_date, OrderDailyMetric.biz_date <= end_date)
-    )
-    q = apply_cockpit_filters(q, OrderDailyMetric, scope, f).group_by(wh_expr)
-
-    buckets: dict[str, dict[str, Any]] = {}
-    for row in db.execute(q).all():
-        buckets[row.wh_key] = {
-            "row_cnt": int(row.row_cnt or 0),
-            "order_cnt": int(row.order_cnt or 0),
-            "order_amount_cny": round(float(row.order_amount_cny or 0.0), 2),
-            "revised_profit_cny": round(float(row.revised_profit_cny or 0.0), 2),
-            "loss_order_cnt": int(row.loss_order_cnt or 0),
-            "loss_amount_cny": round(float(row.loss_amount_cny or 0.0), 2),
-        }
-
-    empty_bucket = {
-        "row_cnt": 0,
-        "order_cnt": 0,
-        "order_amount_cny": 0.0,
-        "revised_profit_cny": 0.0,
-        "loss_order_cnt": 0,
-        "loss_amount_cny": 0.0,
-    }
-    ov = buckets.get("overseas", empty_bucket)
-    di = buckets.get("direct", empty_bucket)
-    al = {
-        "row_cnt": ov["row_cnt"] + di["row_cnt"],
-        "order_cnt": ov["order_cnt"] + di["order_cnt"],
-        "order_amount_cny": round(ov["order_amount_cny"] + di["order_amount_cny"], 2),
-        "revised_profit_cny": round(ov["revised_profit_cny"] + di["revised_profit_cny"], 2),
-        "loss_order_cnt": ov["loss_order_cnt"] + di["loss_order_cnt"],
-        "loss_amount_cny": round(ov["loss_amount_cny"] + di["loss_amount_cny"], 2),
-    }
-    return {"all": al, "overseas": ov, "direct": di}
+def _aggregate_periods(db: Session, scope: DataScope, f: CockpitFilters, period, model, measures):
+    """按互斥的对比期和仓型一次分组，先按仓舍入，再合计。日粒度只查三个日期。"""
+    day = model.biz_date
+    if period["last_week"]:
+        dates = [period["end_date"], period["prev"]["end_date"], period["last_week"]["end_date"]]
+        window = day.in_(dates)
+        bucket = day
+    else:
+        dates = ["current", "previous"]
+        window = day.between(period["prev"]["start_date"], period["end_date"])
+        bucket = case((day >= period["start_date"], "current"), else_="previous")
+    warehouse = _warehouse_case(model)
+    query = select(bucket, warehouse, func.count(), *(func.sum(c) for c in measures.values())).where(window)
+    query = apply_cockpit_filters(query, model, scope, f).group_by(bucket, warehouse)
+    empty = {"row_cnt": 0, **{key: 0 if key.endswith("_cnt") else 0.0 for key in measures}}
+    groups = {d: {"overseas": empty, "direct": empty} for d in dates}
+    for d, wh, count, *values in db.execute(query):
+        groups[d][wh] = {"row_cnt": count, **{
+            key: round(value, 2) for key, value in zip(measures, values)
+        }}
+    for group in groups.values():
+        group["all"] = {key: round(group["overseas"][key] + group["direct"][key], 2) for key in empty}
+    return groups[dates[0]], groups[dates[1]], groups[dates[2]] if period["last_week"] else None
 
 
 def _order_bucket_derived(b: dict[str, Any]) -> dict[str, Any]:
@@ -113,60 +83,6 @@ def _order_bucket_derived(b: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _aggregate_shipments_period(
-    db: Session,
-    scope: DataScope,
-    f: CockpitFilters,
-    start_date: str,
-    end_date: str,
-) -> dict[str, dict[str, Any]]:
-    wh_expr = _warehouse_case(ShipmentDailyMetric).label("wh_key")
-    q = (
-        select(
-            wh_expr,
-            func.count(ShipmentDailyMetric.id).label("row_cnt"),
-            func.coalesce(func.sum(ShipmentDailyMetric.revenue_cny), 0.0).label("revenue_cny"),
-            func.coalesce(func.sum(ShipmentDailyMetric.order_cnt), 0).label("order_cnt"),
-            func.coalesce(func.sum(ShipmentDailyMetric.gross_profit_cny), 0.0).label("gross_profit_cny"),
-            func.coalesce(func.sum(ShipmentDailyMetric.ad_fee_cny), 0.0).label("ad_spend_cny"),
-            func.coalesce(func.sum(ShipmentDailyMetric.deadstock_profit_cny), 0.0).label("real_profit_cny"),
-        )
-        .where(ShipmentDailyMetric.biz_date >= start_date, ShipmentDailyMetric.biz_date <= end_date)
-    )
-    q = apply_cockpit_filters(q, ShipmentDailyMetric, scope, f).group_by(wh_expr)
-
-    buckets: dict[str, dict[str, Any]] = {}
-    for row in db.execute(q).all():
-        buckets[row.wh_key] = {
-            "row_cnt": int(row.row_cnt or 0),
-            "revenue_cny": round(float(row.revenue_cny or 0.0), 2),
-            "order_cnt": int(row.order_cnt or 0),
-            "gross_profit_cny": round(float(row.gross_profit_cny or 0.0), 2),
-            "ad_spend_cny": round(float(row.ad_spend_cny or 0.0), 2),
-            "real_profit_cny": round(float(row.real_profit_cny or 0.0), 2),
-        }
-
-    empty_bucket = {
-        "row_cnt": 0,
-        "revenue_cny": 0.0,
-        "order_cnt": 0,
-        "gross_profit_cny": 0.0,
-        "ad_spend_cny": 0.0,
-        "real_profit_cny": 0.0,
-    }
-    ov = buckets.get("overseas", empty_bucket)
-    di = buckets.get("direct", empty_bucket)
-    al = {
-        "row_cnt": ov["row_cnt"] + di["row_cnt"],
-        "revenue_cny": round(ov["revenue_cny"] + di["revenue_cny"], 2),
-        "order_cnt": ov["order_cnt"] + di["order_cnt"],
-        "gross_profit_cny": round(ov["gross_profit_cny"] + di["gross_profit_cny"], 2),
-        "ad_spend_cny": round(ov["ad_spend_cny"] + di["ad_spend_cny"], 2),
-        "real_profit_cny": round(ov["real_profit_cny"] + di["real_profit_cny"], 2),
-    }
-    return {"all": al, "overseas": ov, "direct": di}
-
-
 def _shipment_bucket_derived(b: dict[str, Any]) -> dict[str, Any]:
     if b["row_cnt"] == 0:
         return {
@@ -191,68 +107,36 @@ def _shipment_bucket_derived(b: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _build_operator_options(
-    db: Session,
-    user: User,
-    scope: DataScope,
-    f: CockpitFilters,
-) -> list[dict[str, str]]:
-    if scope.level == "self":
-        sup_name = ""
-        if user.supervisor_id:
-            sup_user = db.get(User, user.supervisor_id)
-            if sup_user:
-                sup_name = sup_user.display_name
-        if not sup_name:
-            sup_found = db.scalar(
-                select(ShipmentDailyMetric.supervisor_name)
-                .where(
-                    ShipmentDailyMetric.scope_profile == "F01",
-                    ShipmentDailyMetric.operator_name == user.display_name,
-                )
-                .limit(1)
-            )
-            sup_name = str(sup_found or "")
-        return [{"name": user.display_name, "supervisor_name": sup_name}]
-
-    q = (
-        select(
-            ShipmentDailyMetric.operator_name,
-            func.max(ShipmentDailyMetric.supervisor_name).label("supervisor_name"),
-        )
-        .where(ShipmentDailyMetric.scope_profile == "F01")
-    )
-    if scope.display_names is not None:
-        if not scope.display_names:
-            return []
-        q = q.where(ShipmentDailyMetric.operator_name.in_(scope.display_names))
+def _filter_options(db: Session, user: User, scope: DataScope, f: CockpitFilters):
+    # 平台取整个权限范围，主管与部门仅限制运营选项。保留跨平台最大的主管名。
+    ship = ShipmentDailyMetric
+    supervisor = ship.supervisor_name
     if f.supervisor and f.supervisor != "all":
-        q = q.where(ShipmentDailyMetric.supervisor_name == f.supervisor)
+        supervisor = case((ship.supervisor_name == f.supervisor, supervisor))
     if f.department and f.department != "all":
-        q = q.where(ShipmentDailyMetric.unit_name == f.department)
-    q = q.group_by(ShipmentDailyMetric.operator_name)
-
-    rows = [
-        {"name": str(op), "supervisor_name": str(sup or "")}
-        for op, sup in db.execute(q).all()
-        if op
-    ]
-    rows.sort(key=lambda x: (x["supervisor_name"], x["name"]))
-    return rows
-
-
-def _build_platform_options(db: Session, scope: DataScope) -> list[str]:
-    q = select(ShipmentDailyMetric.platform).where(ShipmentDailyMetric.scope_profile == "F01").distinct()
+        supervisor = case((ship.unit_name == f.department, supervisor))
+    q = select(ship.operator_name, ship.platform, func.max(supervisor)).where(ship.scope_profile == "F01")
     if scope.display_names is not None:
-        if not scope.display_names:
-            return list(PLATFORM_PRIORITY)
-        q = q.where(ShipmentDailyMetric.platform.is_not(None), ShipmentDailyMetric.operator_name.in_(scope.display_names))
-    found = {str(p) for p in db.scalars(q).all() if p}
-    if not found:
-        return list(PLATFORM_PRIORITY)
+        q = q.where(ship.operator_name.in_(scope.display_names))
+    found, operators = set(), {}
+    for op, platform, sup in db.execute(q.group_by(ship.operator_name, ship.platform)):
+        if platform:
+            found.add(platform)
+        if op and sup is not None:
+            operators[op] = max(operators.get(op, ""), sup)
+    if scope.level == "self":
+        manager = db.get(User, user.supervisor_id) if user.supervisor_id else None
+        sup_name = manager.display_name if manager else ""
+        if not sup_name:
+            sup_name = db.scalar(select(ship.supervisor_name).where(
+                ship.scope_profile == "F01", ship.operator_name == user.display_name
+            ).order_by(ship.supervisor_name, ship.id).limit(1))
+        operators = {user.display_name: sup_name or ""}
+    rows = [{"name": op, "supervisor_name": sup} for op, sup in operators.items()]
+    rows.sort(key=lambda x: (x["supervisor_name"], x["name"]))
     ordered = [p for p in PLATFORM_PRIORITY if p in found]
     ordered.extend(sorted(found - set(PLATFORM_PRIORITY)))
-    return ordered
+    return rows, ordered or list(PLATFORM_PRIORITY)
 
 
 def get_cockpit_summary(
@@ -284,17 +168,12 @@ def get_cockpit_summary(
     ]
 
     # 板块 1：订单 O01（当期 / 环比 / 上周同日）
-    ord_cur = _aggregate_orders_period(db, scope, f, period["start_date"], period["end_date"])
-    ord_prev = _aggregate_orders_period(
-        db, scope, f, period["prev"]["start_date"], period["prev"]["end_date"]
-    )
-    ord_lw = (
-        _aggregate_orders_period(
-            db, scope, f, period["last_week"]["start_date"], period["last_week"]["end_date"]
-        )
-        if period["last_week"]
-        else None
-    )
+    order = OrderDailyMetric
+    ord_cur, ord_prev, ord_lw = _aggregate_periods(db, scope, f, period, order, {
+        "order_cnt": order.order_cnt, "order_amount_cny": order.order_amount_cny,
+        "revised_profit_cny": order.revised_profit_cny, "loss_order_cnt": order.loss_order_cnt,
+        "loss_amount_cny": order.loss_amount_cny,
+    })
 
     order_rows: list[dict[str, Any]] = []
     for key, label in (("all", "全量"), ("overseas", "海外仓"), ("direct", "直发仓")):
@@ -399,17 +278,12 @@ def get_cockpit_summary(
         )
 
     # 板块 2：发货 F01（当期 / 环比 / 上周同日，无广告余额、统一人民币 ¥）
-    shp_cur = _aggregate_shipments_period(db, scope, f, period["start_date"], period["end_date"])
-    shp_prev = _aggregate_shipments_period(
-        db, scope, f, period["prev"]["start_date"], period["prev"]["end_date"]
-    )
-    shp_lw = (
-        _aggregate_shipments_period(
-            db, scope, f, period["last_week"]["start_date"], period["last_week"]["end_date"]
-        )
-        if period["last_week"]
-        else None
-    )
+    ship = ShipmentDailyMetric
+    shp_cur, shp_prev, shp_lw = _aggregate_periods(db, scope, f, period, ship, {
+        "revenue_cny": ship.revenue_cny, "order_cnt": ship.order_cnt,
+        "gross_profit_cny": ship.gross_profit_cny, "ad_spend_cny": ship.ad_fee_cny,
+        "real_profit_cny": ship.deadstock_profit_cny,
+    })
 
     shipment_rows: list[dict[str, Any]] = []
     for key, label in (("all", "全量"), ("overseas", "海外仓"), ("direct", "直发仓")):
@@ -484,12 +358,13 @@ def get_cockpit_summary(
             }
         )
 
+    operators, platforms = _filter_options(db, user, scope, f)
     return {
         "meta": {
             "biz_date_latest": latest_date,
             "date_options": date_options,
-            "operator_options": _build_operator_options(db, user, scope, f),
-            "platform_options": _build_platform_options(db, scope),
+            "operator_options": operators,
+            "platform_options": platforms,
             "layout": layout,
             "data_mode": _resolve_data_mode(db, OrderDailyMetric),
             "data_freshness": build_data_freshness(db, latest_date),
