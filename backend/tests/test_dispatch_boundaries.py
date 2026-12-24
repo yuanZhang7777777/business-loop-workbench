@@ -1,9 +1,11 @@
 """派单、换批、撤销和插件回验的跨入口回归，全合成数据。"""
 import json
+import multiprocessing
 from datetime import datetime
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.orm import Session
 
 from test_admin_ops import _auth_headers
 from test_effect_recheck import _add_item, _add_pallet
@@ -187,6 +189,79 @@ def test_n02_rejection_keeps_pre_upgrade_batch(ledger, tmp_path, has_legacy_batc
     single_action(db, ctx["op"], item.id, "undo")
     db.refresh(row)
     assert row.dispatched_item_id == item.id
+
+
+def _reject_missing_bundle(url, path, old_id, explicit_read, writing):
+    from app.database import build_engine
+    from app.models import SystemSetting
+    from app.services import hermes_sync as sync
+
+    engine = build_engine(url)
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def signal_write(conn, cursor, statement, params, context, many):
+        if statement.startswith(("BEGIN IMMEDIATE", "UPDATE ", "INSERT ")):
+            writing.set()
+
+    with Session(engine, autoflush=False) as db:
+        assert db.connection().exec_driver_sql("PRAGMA journal_mode").scalar() == "wal"
+        if explicit_read:
+            db.connection().exec_driver_sql("BEGIN DEFERRED")
+        cached = db.get(SystemSetting, sync.WAREHOUSE_SYNC_SETTING_KEY)
+        assert json.loads(cached.value_json)["import_id"] == old_id
+        with pytest.raises(sync.BundleNotFoundError):
+            sync.import_bundle(db, path)
+    engine.dispose()
+
+
+@pytest.mark.parametrize("explicit_read", [False, True])
+def test_n02_concurrent_rejection_never_rewinds_successful_import(ledger, tmp_path, monkeypatch, explicit_read):
+    from app.models import AuditEvent, LossOrderDetail, SystemSetting
+    from app.services import hermes_sync as sync
+    from app.services.task_actions import single_action
+    from hermes_sync_fixtures import build_synthetic_bundle
+
+    db, ctx = ledger
+    monkeypatch.setenv("HERMES_SYNC_BACKUP_DIR", str(tmp_path / "backup"))
+    monkeypatch.setenv("HERMES_RECONCILE_BENCHMARK_PATH", str(tmp_path / "unused.json"))
+    fixed_time = sync.bj_now()
+    monkeypatch.setattr(sync, "bj_now", lambda: fixed_time)
+    bundle, _ = build_synthetic_bundle(tmp_path / "ok.jsonl.gz")
+    sync.import_bundle(db, bundle)
+    key = sync.WAREHOUSE_SYNC_SETTING_KEY
+    old_id = json.loads(db.get(SystemSetting, key).value_json)["import_id"]
+    item = _personal_loss(db, ctx, db.scalar(select(LossOrderDetail)))
+    single_action(db, ctx["op"], item.id, "quick_done")
+
+    spawn = multiprocessing.get_context("spawn")
+    writing = spawn.Event()
+    worker = spawn.Process(target=_reject_missing_bundle, args=(
+        str(db.get_bind().url), tmp_path / "missing.jsonl.gz", old_id, explicit_read, writing))
+    new_id = None
+
+    @event.listens_for(db, "before_commit", once=True)
+    def overlap(session):
+        nonlocal new_id
+        new_id = json.loads(session.get(SystemSetting, key).value_json)["import_id"]
+        # 成功重导持有写锁，等独立进程尝试写入才提交，确定性覆盖拒收读到旧快照的窗口。
+        worker.start()
+        assert writing.wait(20)
+
+    try:
+        sync.import_bundle(db, bundle)
+        worker.join(20)
+        assert worker.exitcode == 0
+    finally:
+        if worker.is_alive():
+            worker.terminate()
+            worker.join()
+    db.expire_all()
+    status = json.loads(db.get(SystemSetting, key).value_json)
+    single_action(db, ctx["op"], item.id, "undo")
+    assert new_id and new_id != old_id
+    assert (status["import_id"], db.scalar(select(LossOrderDetail.dispatched_item_id))) == (new_id, None)
+    assert "missing.jsonl.gz" in status["last_error"]
+    assert db.scalar(select(AuditEvent.id).where(AuditEvent.action == "warehouse_bundle_import_rejected"))
 
 
 def _panel(seller):

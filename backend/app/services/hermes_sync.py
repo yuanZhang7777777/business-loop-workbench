@@ -45,6 +45,7 @@ from .hermes_sync_mappers import (
 from .effect_recheck import recheck_pending_work_items
 from .response_cache import bump_data_version
 from .routine_todos import refresh_routine_todos
+from .task_closure import begin_sqlite_write
 
 WAREHOUSE_SYNC_SETTING_KEY = "warehouse_sync_status"
 
@@ -301,6 +302,10 @@ def _record_rejected_sync(
 ) -> None:
     """在独立新事务中记录被拒原因与审计，严格保留上一次成功同步状态与旧数据。"""
     try:
+        # 缺包、超限可能沿用调用方的 SQLite 读快照。先结束旧事务，再持写锁读取最新批次。
+        if db.get_bind().dialect.name == "sqlite" and db.in_transaction():
+            db.rollback()
+        begin_sqlite_write(db)
         existing = _load_status_setting(db, for_update=True)
         existing["last_error"] = reason[:240]
         _save_status_setting(db, existing, updated_by=actor_name)
@@ -314,8 +319,9 @@ def _record_rejected_sync(
             },
         )
         db.commit()
-    except Exception:
+    except Exception as exc:
         db.rollback()
+        logging.getLogger(__name__).warning("记录数仓拒收状态及审计失败：%s", type(exc).__name__)
 
 
 def _build_import_result(
